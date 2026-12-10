@@ -491,7 +491,8 @@ var EVENT_KINDS = [
 	{ kind: 'band_change', re: /^Band change on (4G|5G):/ },
 	{ kind: 'radio_lost', re: /^(4G|5G) radio no longer connected/ },
 	/* Written by Modem Health for an AT&T gateway (#54): its status pages
-	 * have no event log that can be read without the access code. */
+	 * keep no readable log of line events (a BGW620's only log lists blocked
+	 * traffic; checked with the access code, #55). */
 	{ kind: 'wan_up', re: /^(Broadband connection|WAN link) up again/ },
 	{ kind: 'link_speed', re: /^WAN link speed changed:/ },
 	{ kind: 'wan_down', re: /^Broadband connection / },
