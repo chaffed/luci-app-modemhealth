@@ -22,7 +22,9 @@ the login.
     python3 tests/fake_att.py --port 18090 [--code CODE]
 
 /_control/log returns every request (method, path; never the code),
-/_control/set?key=value changes the reply (see Gateway.reset),
+/_control/set?key=value changes the reply (see Gateway.reset); a key that
+is a row's label (e.g. "Line State") sets that row's value on the page,
+/_control/later?seconds=N moves the gateway's clock and uptime on,
 /_control/reset puts everything back.
 """
 
@@ -30,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +46,35 @@ SYNTHETIC = """<!DOCTYPE html><html><head><title>{title}</title></head><body>
 <h1>{title}</h1><p>SYNTHETIC: a stand-in page, not captured from a gateway.</p>
 </body></html>
 """
+
+
+def row_re(label):
+    return re.compile(r"(<th[^>]*>\s*" + re.escape(label) + r"\s*</th>\s*<td[^>]*>)\s*([^<]*?)\s*(</td>)")
+
+
+def row_of(html, label):
+    m = row_re(label).search(html)
+    return m.group(2) if m else ""
+
+
+def set_row(html, label, value):
+    """The first row with this label gets this value (as the page writes it)."""
+    return row_re(label).sub(lambda m: m.group(1) + "\n" + value + "\n" + m.group(3), html, count=1)
+
+
+def dhms_s(text):
+    d, h, m, s = (int(x) for x in text.split(":"))
+    return ((d * 24 + h) * 60 + m) * 60 + s
+
+
+def dhms(secs):
+    return "%02d:%02d:%02d:%02d" % (secs // 86400, secs // 3600 % 24, secs // 60 % 60, secs % 60)
+
+
+def later_iso(text, secs):
+    import datetime
+    t = datetime.datetime.strptime(text.rstrip("Z"), "%Y-%m-%dT%H:%M:%S") + datetime.timedelta(seconds=secs)
+    return t.strftime("%Y-%m-%dT%H:%M:%S") + ("Z" if text.endswith("Z") else "")
 
 
 def page(name):
@@ -65,9 +97,13 @@ class Gateway:
         self.forbidden = 0
         # Scenario switches, changed with /_control/set:
         self.state = {
-            "down": "0",        # 1: the broadband connection is Down
             "later": "0",       # 1: the counters of a later sample
+            "status": "200",    # the HTTP status of the status pages
+            "hang": "0",        # 1: never answer the status pages
+            "garbage": "0",     # 1: a page that is not the gateway's
         }
+        self.rows = {}          # label -> value, set on the pages
+        self.ahead = 0          # seconds the clock and uptime have moved on
 
     def record(self, method, path):
         with self.lock:
@@ -97,15 +133,24 @@ def handler_for(gw):
             return None
 
         def control(self, url):
-            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            q = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
             if url.path == "/_control/log":
                 return self.send(200, {"log": gw.log, "logins": gw.logins, "refused": gw.refused, "forbidden": gw.forbidden})
             if url.path == "/_control/reset":
                 gw.reset()
                 return self.send(200, {"ok": True})
             if url.path == "/_control/set":
-                gw.state.update(q)
-                return self.send(200, gw.state)
+                for k, v in q.items():
+                    if k in gw.state:
+                        gw.state[k] = v
+                    elif v == "":
+                        gw.rows.pop(k, None)   # back to the page's own value
+                    else:
+                        gw.rows[k] = v
+                return self.send(200, {"state": gw.state, "rows": gw.rows})
+            if url.path == "/_control/later":
+                gw.ahead += int(q.get("seconds", "300"))
+                return self.send(200, {"ahead": gw.ahead})
             return self.send(404, {"error": "no such control"})
 
         def login_page(self):
@@ -126,12 +171,22 @@ def handler_for(gw):
             gw.record("GET", url.path)
             name = url.path[len("/cgi-bin/"):] if url.path.startswith("/cgi-bin/") else None
             if name in OPEN:
+                if gw.state["hang"] == "1":
+                    import time
+                    time.sleep(30)
+                    return
+                if gw.state["status"] != "200":
+                    return self.send(int(gw.state["status"]), "<html><body>Error</body></html>")
+                if gw.state["garbage"] == "1":
+                    return self.send(200, "<html><body><table><tr><th>Model</th><td>x</td></tr></table></body></html>")
                 body = page(OPEN[name])
-                if name == "broadbandstatistics.ha":
-                    if gw.state["later"] == "1":
-                        body = page("broadbandstatistics-later.html")
-                    if gw.state["down"] == "1":
-                        body = body.replace(">Up<", ">Down<", 1)
+                if name == "broadbandstatistics.ha" and gw.state["later"] == "1":
+                    body = page("broadbandstatistics-later.html")
+                if name == "sysinfo.ha" and gw.ahead:
+                    body = set_row(body, "Time Since Last Reboot", dhms(dhms_s(row_of(body, "Time Since Last Reboot")) + gw.ahead))
+                    body = set_row(body, "Current Date/Time", later_iso(row_of(body, "Current Date/Time"), gw.ahead))
+                for label, value in gw.rows.items():
+                    body = set_row(body, label, value)
                 return self.send(200, body)
             if name in LOGIN_ONLY:
                 if self.cookie() in gw.sessions:
@@ -168,10 +223,11 @@ def handler_for(gw):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=18090)
+    ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--code", default="2345678901")
     args = ap.parse_args()
     gw = Gateway(args.code)
-    ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(gw)).serve_forever()
+    ThreadingHTTPServer((args.bind, args.port), handler_for(gw)).serve_forever()
 
 
 if __name__ == "__main__":
