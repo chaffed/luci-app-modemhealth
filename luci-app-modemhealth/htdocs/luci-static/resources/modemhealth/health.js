@@ -204,6 +204,12 @@ var LIMITS = {
 		good: [ null, 0 ], marginal: [ null, 2 ],
 		sources: [ 'judgement' ]
 	},
+	wan_drops_per_day: {
+		label: 'Connection or WAN link lost (AT&T gateway)', unit: 'per day',
+		good: [ null, 0 ], marginal: [ null, 2 ],
+		note: 'Seen when a check finds the gateway reporting its broadband connection or its WAN link down; a drop that came and went between two checks is not seen.',
+		sources: [ 'judgement' ]
+	},
 	outages_per_day: {
 		label: 'Outages (no internet)', unit: 'per day',
 		good: [ null, 0 ], marginal: [ null, 0 ],
@@ -394,9 +400,11 @@ function countScqamUp(channels) {
  * radios: for a cellular gateway, its rows of radios.csv (null or
  * undefined for a cable modem)
  * -> { level: healthy|degraded|failing|unknown, reasons: [ ... ], channels: [ ... ], radios: [ ... ] } */
-function readingVerdict(reading, channels, limits, radios) {
+function readingVerdict(reading, channels, limits, radios, wan) {
 	if (!reading || reading.result !== 'ok')
 		return { level: UNKNOWN, reasons: [ { kind: 'failed_reading', detail: reading ? reading.reason : '' } ], channels: [], radios: [] };
+	if (wan)
+		return attVerdict(reading, wan);
 	if (radios)
 		return gatewayVerdict(reading, radios, limits);
 	var usN = countScqamUp(channels), reasons = [], level = HEALTHY;
@@ -420,6 +428,18 @@ function readingVerdict(reading, channels, limits, radios) {
 	}
 	reasons.sort(function(a, b) { return RANK[b.level] - RANK[a.level]; });
 	return { level: level, reasons: reasons, channels: verdicts, radios: [] };
+}
+
+/* An AT&T gateway's reading (wan: its WAN row). It reports no signal
+ * levels, so all that is judged is whether the broadband connection and
+ * the WAN link were up. Its counters are reported, not judged. */
+function attVerdict(reading, wan) {
+	var reasons = [];
+	if (reading.connectivity && !/^up$/i.test(reading.connectivity))
+		reasons.push({ kind: 'broadband_down', level: BAD, detail: reading.connectivity });
+	if (wan.line && !/^up$/i.test(wan.line))
+		reasons.push({ kind: 'link_down', level: BAD, detail: wan.line });
+	return { level: reasons.length ? FAILING : HEALTHY, reasons: reasons, channels: [], radios: [], wan: wan };
 }
 
 /* A gateway's reading: its radios against the signal limits, and it must
@@ -469,11 +489,19 @@ var EVENT_KINDS = [
 	/* Written by Modem Health itself for a gateway (it has no event log). */
 	{ kind: 'cell_change', re: /^Tower change on (4G|5G):/ },
 	{ kind: 'band_change', re: /^Band change on (4G|5G):/ },
-	{ kind: 'radio_lost', re: /^(4G|5G) radio no longer connected/ }
+	{ kind: 'radio_lost', re: /^(4G|5G) radio no longer connected/ },
+	/* Written by Modem Health for an AT&T gateway (#54): its status pages
+	 * have no event log that can be read without the access code. */
+	{ kind: 'wan_up', re: /^(Broadband connection|WAN link) up again/ },
+	{ kind: 'link_speed', re: /^WAN link speed changed:/ },
+	{ kind: 'wan_down', re: /^Broadband connection / },
+	{ kind: 'link_down', re: /^WAN link / },
+	{ kind: 'ipv6', re: /^IPv6 / }
 ];
 
 /* Kinds that mean the connection was disrupted. */
-var DISRUPTIVE = { t4: 1, t3: 1, t2: 1, t6: 1, sync_loss: 1, mdd_loss: 1, cell_change: 1, radio_lost: 1 };
+var DISRUPTIVE = { t4: 1, t3: 1, t2: 1, t6: 1, sync_loss: 1, mdd_loss: 1, cell_change: 1, radio_lost: 1,
+	wan_down: 1, link_down: 1, link_speed: 1 };
 
 function classifyEvent(message) {
 	for (var i = 0; i < EVENT_KINDS.length; i++)
@@ -646,6 +674,11 @@ function periodVerdict(input, limits) {
 	rate('reboot', counts.reboots, L.reboots_per_day);
 	rate('cell_change', byKind.cell_change, L.cell_changes_per_day);
 	rate('radio_lost', byKind.radio_lost, L.radio_drops_per_day);
+	/* The connection and the link go down together: one drop per check. */
+	var lost = {};
+	(input.events || []).forEach(function(e) { if (e.kind === 'wan_down' || e.kind === 'link_down') lost[e.first_seen_ts || e.ts] = 1; });
+	byKind.wan_lost = Object.keys(lost).length;
+	rate('wan_lost', byKind.wan_lost, L.wan_drops_per_day);
 
 	var judged = counts.readings - counts.unknown;
 	if (judged > 0) {
@@ -758,7 +791,7 @@ return baseclass.extend({
 	SLOW_BELOW: SLOW_BELOW, LINE_STATES: LINE_STATES, LINE_PROBLEM: LINE_PROBLEM, speedTests: speedTests,
 	num: num, band: band, limitsFor: limitsFor,
 	limitList: limitList, limitFields: limitFields, applySettings: applySettings,
-	channelVerdict: channelVerdict, readingVerdict: readingVerdict, radioVerdict: radioVerdict,
+	channelVerdict: channelVerdict, readingVerdict: readingVerdict, radioVerdict: radioVerdict, attVerdict: attVerdict,
 	classifyEvent: classifyEvent, parseModemLog: parseModemLog,
 	modemSeconds: modemSeconds, reregistrations: reregistrations, outages: outages, ownRestarts: ownRestarts,
 	periodVerdict: periodVerdict

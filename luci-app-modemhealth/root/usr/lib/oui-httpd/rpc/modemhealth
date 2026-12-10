@@ -160,7 +160,7 @@ local function flag(v) return v == "0" or v == "1" end
 -- "optional" settings are removed when left empty (the default applies).
 local FIELDS = {
     enabled = { check = function(v) return v == "0" or v == "1" end },
-    modem_type = { check = function(v) return v == "auto" or v == "surfboard" or v == "tmobile" end },
+    modem_type = { check = function(v) return v == "auto" or v == "surfboard" or v == "tmobile" or v == "att" end },
     interval = { check = range(1, 60) },
     host = { check = host },
     username = { check = text(64) },
@@ -191,7 +191,7 @@ local LIMIT_KEYS = {
     "ds_power", "ds_snr", "ds_snr_low_power", "ds_power_ofdm", "ds_mer_ofdm",
     "us_power_1", "us_power_2", "us_power_3", "us_power_4", "us_power_ofdma",
     "lte_rsrp", "lte_rsrq", "lte_sinr", "nr_rsrp", "nr_rsrq", "nr_sinr",
-    "cell_changes_per_day", "radio_drops_per_day",
+    "cell_changes_per_day", "radio_drops_per_day", "wan_drops_per_day",
     "outages_per_day", "t4_per_day", "t3_per_day", "sync_loss_per_day", "reboots_per_day",
     "share_readings_failing", "share_readings_degraded",
 }
@@ -331,7 +331,7 @@ end
 --]]
 M.test = function(params)
     params = type(params) == "table" and params or {}
-    local h, u, p = params.host or "", params.username or "", params.password or ""
+    local h, u, p, t = params.host or "", params.username or "", params.password or "", params.modem_type or ""
     if type(h) ~= "string" or (h ~= "" and not host(h)) then
         return { ok = false, reason = "invalid_input", field = "host" }
     end
@@ -341,13 +341,16 @@ M.test = function(params)
     if type(p) ~= "string" or not password_ok(p) then
         return { ok = false, reason = "invalid_input", field = "password" }
     end
+    if type(t) ~= "string" or (t ~= "" and not FIELDS.modem_type.check(t)) then
+        return { ok = false, reason = "invalid_input", field = "modem_type" }
+    end
 
     local path = run({ "test-input" }, 10):match("^(/var/run/modemhealth/test%-input%.%w+)%s*$")
     if not path then return { ok = false, reason = "no_input_file" } end
     -- The backend made this file root only; writing to it keeps that.
     local f = io.open(path, "w")
     if not f then return { ok = false, reason = "no_input_file" } end
-    f:write(h, "\n", u, "\n", p, "\n")
+    f:write(h, "\n", u, "\n", p, "\n", t, "\n")
     f:close()
 
     local res = run_json({ "test", path }, 90)

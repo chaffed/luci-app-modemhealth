@@ -17,7 +17,7 @@
 var callStatus = rpc.declare({ object: 'luci.modemhealth', method: 'status' });
 var callData = rpc.declare({ object: 'luci.modemhealth', method: 'data', params: [ 'since', 'until' ] });
 var callCheck = rpc.declare({ object: 'luci.modemhealth', method: 'check' });
-var callTest = rpc.declare({ object: 'luci.modemhealth', method: 'test', params: [ 'host', 'username', 'password' ] });
+var callTest = rpc.declare({ object: 'luci.modemhealth', method: 'test', params: [ 'host', 'username', 'password', 'modem_type' ] });
 var callSetPassword = rpc.declare({ object: 'luci.modemhealth', method: 'set_password', params: [ 'password' ] });
 var callExport = rpc.declare({ object: 'luci.modemhealth', method: 'export' });
 var callClear = rpc.declare({ object: 'luci.modemhealth', method: 'clear' });
@@ -111,9 +111,20 @@ function assemble(d) {
 	});
 	var radios = parseCSV(d.radios), radiosAt = {};
 	radios.forEach(function(r) { (radiosAt[r.ts] = radiosAt[r.ts] || []).push(r); });
+	var wan = parseCSV(d.wan), wanAt = {};
+	wan.forEach(function(w) { wanAt[w.ts] = w; });
 	var restarts = parseCSV(d.restarts).map(function(r) { r.ts = +r.ts; return r; });
 	return { readings: parseCSV(d.readings), channels: channels, channelsAt: byTs, radios: radios, radiosAt: radiosAt,
-		events: events, restarts: restarts, speed: speedData(d.speed) };
+		wan: wan, wanAt: wanAt, events: events, restarts: restarts, speed: speedData(d.speed) };
+}
+
+/* An AT&T gateway's counters in its WAN rows (the change since the
+ * previous good check). */
+var WAN_COUNTERS = [ 'rx_packets', 'tx_packets', 'rx_drops', 'tx_drops', 'rx_errors', 'tx_errors', 'collisions' ];
+
+/* A reading of an AT&T gateway: it has a WAN row (#54). */
+function isAtt(r, D) {
+	return !!(D.wanAt || {})[r.ts];
 }
 
 /* A reading of a T-Mobile gateway rather than a cable modem: it has radios,
@@ -126,6 +137,7 @@ function isGateway(r, D) {
 
 /* readingVerdict with a gateway's radios when the reading is a gateway's. */
 function verdictOf(r, D, limits) {
+	if (isAtt(r, D)) return health.readingVerdict(r, [], limits, null, D.wanAt[r.ts]);
 	return isGateway(r, D)
 		? health.readingVerdict(r, [], limits, (D.radiosAt || {})[r.ts] || [])
 		: health.readingVerdict(r, (D.channelsAt || {})[r.ts] || [], limits);
@@ -172,7 +184,7 @@ function load(since, until, intervalMin) {
 				return i ? t.slice(t.indexOf('\n') + 1) : t;
 			}).join('');
 		};
-		var D = assemble({ readings: join('readings'), channels: join('channels'), events: join('events'), radios: join('radios'),
+		var D = assemble({ readings: join('readings'), channels: join('channels'), events: join('events'), radios: join('radios'), wan: join('wan'),
 			restarts: join('restarts'), channelmap: join('channelmap') });
 		D.speed = parts.reduce(function(all, p) { return addSpeed(all, speedData((p || {}).speed)); }, null);
 		D.since = since; D.until = until;
@@ -191,6 +203,25 @@ function reduce(G, P) {
 		var v = verdictOf(r, P, G.limits);
 		var a = { dsPowerMin: null, dsPowerMax: null, snrMin: null, merMin: null, us: {}, unc: null, corr: null, unlocked: 0, radio: {} };
 		if (isGateway(r, P)) G.gateway = true;
+		/* An AT&T gateway's WAN link: its figures for the charts, and the
+		 * period's totals (counters are the change since the previous check). */
+		if (v.wan) {
+			var w = v.wan, t = G.wan;
+			G.att = true;
+			a.wan = { speed: health.num(w.speed_mbps), line: w.line };
+			if (!t) t = G.wan = { n: 0, down: 0, speeds: {}, duplex: {}, ipv6: {}, counted: 0 };
+			t.n++;
+			if (v.level === health.FAILING) t.down++;
+			if (w.speed_mbps) t.speeds[w.speed_mbps] = (t.speeds[w.speed_mbps] || 0) + 1;
+			if (w.duplex) t.duplex[w.duplex] = (t.duplex[w.duplex] || 0) + 1;
+			if (w.ipv6) t.ipv6[w.ipv6] = (t.ipv6[w.ipv6] || 0) + 1;
+			if (w.rx_packets !== '') t.counted++;
+			WAN_COUNTERS.forEach(function(k) {
+				var x = health.num(w[k]);
+				a.wan[k] = x;
+				if (x != null) t[k] = (t[k] || 0) + x;
+			});
+		}
 		/* A gateway's radios: the figures for the charts, and a tally per
 		 * radio (4G, 5G). */
 		(v.radios || []).forEach(function(rv) {
@@ -259,7 +290,7 @@ function reduce(G, P) {
  *    .latest the newest good reading with its channels. */
 function loadDigest(since, until, intervalMin, limits, progress) {
 	var G = { since: since, until: until, interval: intervalMin || 5, limits: limits || health.LIMITS,
-		readings: [], events: [], restarts: [], channels: {}, radios: {}, gateway: false, latest: null, speed: null, judged: true };
+		readings: [], events: [], restarts: [], channels: {}, radios: {}, wan: null, gateway: false, att: false, latest: null, speed: null, judged: true };
 	var todo = pieces(since, until, intervalMin), i = 0;
 	var next = function() {
 		if (i >= todo.length) {
@@ -287,6 +318,7 @@ function analyse(D, intervalMin, limits) {
 	if (!D.judged) {
 		D.readings.forEach(function(r) { r.verdict = verdictOf(r, D, limits); });
 		D.gateway = D.readings.some(function(r) { return isGateway(r, D); });
+		D.att = D.readings.some(function(r) { return isAtt(r, D); });
 	}
 	var outages = health.outages(D.readings, Math.max(1800, (intervalMin || 5) * 60 * 3));
 	var disruptive = D.events.filter(function(e) { return e.kind !== 'login'; });
@@ -385,7 +417,8 @@ var FAILED = {
 	tls_error: _('no secure connection to the modem'),
 	bad_reply: _('the reply could not be read'),
 	not_a_supported_modem: _('the login reply was not one Modem Health knows'),
-	not_a_supported_device: _('the reply was not a T-Mobile gateway\'s')
+	not_a_supported_device: _('the reply was not a supported gateway\'s'),
+	restart_not_supported: _('Modem Health cannot restart this gateway')
 };
 function failedText(code) {
 	return Object.prototype.hasOwnProperty.call(FAILED, code || '') ? '%s (%s)'.format(FAILED[code], code) : (code || '?');
@@ -402,6 +435,9 @@ function reasonText(r, hours, gateway) {
 	case 'no_downstream': return _('No downstream channels are locked.');
 	case 'not_registered': return _('The gateway is not registered on the mobile network (%s).').format(r.detail || '?');
 	case 'no_radio': return _('No 4G or 5G radio is connected.');
+	case 'broadband_down': return _('The gateway reports its broadband connection %s.').format(r.detail || '?');
+	case 'link_down': return _('The gateway reports its WAN link %s.').format(r.detail || '?');
+	case 'wan_lost': return _('%d time(s) the broadband connection or WAN link was found down%s.').format(r.count, rate());
 	case 'cell_change': return _('%d tower change(s)%s.').format(r.count, rate());
 	case 'radio_lost': return _('%d time(s) the 4G or 5G connection was lost%s.').format(r.count, rate());
 	case 'outage': return _('%d outage(s) with no internet.').format(r.count);
@@ -556,7 +592,8 @@ var CSV_COLUMNS = {
 		'ds_channels', 'us_channels', 'reboot', 'boot_ts', 'clock_offset_s', 'modem_ping_loss', 'modem_ping_ms', 'inet_ping_loss', 'inet_ping_ms' ],
 	channels: [ 'time', 'ts', 'dir', 'ch', 'channel_id', 'modulation', 'freq_hz', 'width_hz', 'lock', 'power_dbmv', 'snr_db', 'corrected', 'uncorrectable' ],
 	events: [ 'time', 'ts', 'modem_time', 'clock_offset_s', 'first_seen_ts', 'level', 'kind', 'message' ],
-	radios: [ 'time', 'ts', 'tech', 'bands', 'bars', 'rsrp_dbm', 'rsrq_db', 'rssi_dbm', 'sinr_db', 'cell' ]
+	radios: [ 'time', 'ts', 'tech', 'bands', 'bars', 'rsrp_dbm', 'rsrq_db', 'rssi_dbm', 'sinr_db', 'cell' ],
+	wan: [ 'time', 'ts', 'source', 'line', 'speed_mbps', 'duplex', 'ipv6', 'rx_packets', 'tx_packets', 'rx_drops', 'tx_drops', 'rx_errors', 'tx_errors', 'collisions' ]
 };
 
 /* The period's readings, channels (with the line-up joined in) or events
@@ -564,7 +601,7 @@ var CSV_COLUMNS = {
  * change since the previous good check. */
 function toCSV(D, kind) {
 	var cols = CSV_COLUMNS[kind];
-	var rows = kind === 'readings' ? D.readings : kind === 'channels' ? D.channels : kind === 'radios' ? (D.radios || []) : D.events;
+	var rows = kind === 'readings' ? D.readings : kind === 'channels' ? D.channels : kind === 'radios' ? (D.radios || []) : kind === 'wan' ? (D.wan || []) : D.events;
 	return [ cols.join(',') ].concat(rows.map(function(r) {
 		return cols.map(function(c) { return csvField(c === 'time' ? isoTime(+r.ts) : r[c]); }).join(',');
 	})).join('\r\n') + '\r\n';
@@ -713,6 +750,12 @@ function legend(items) {
 	}));
 }
 
+/* Test connection's answer for an AT&T gateway. */
+function attText(r) {
+	return _('Connected: %s, firmware %s (AT&T gateway). Broadband connection %s; WAN link %s at %s Mbit/s, %s duplex.').format(
+		r.model || '?', r.firmware || '?', r.connection || '?', r.line || '?', r.speed == null ? '?' : r.speed, r.duplex || '?');
+}
+
 /* Test connection's answer for a T-Mobile gateway. */
 function gatewayText(r) {
 	var radios = (r.radios || []).map(function(x) {
@@ -724,7 +767,7 @@ function gatewayText(r) {
 }
 
 return baseclass.extend({
-	C: C, health: health, gatewayText: gatewayText, isGateway: isGateway, verdictOf: verdictOf,
+	C: C, health: health, gatewayText: gatewayText, attText: attText, isGateway: isGateway, isAtt: isAtt, verdictOf: verdictOf, WAN_COUNTERS: WAN_COUNTERS,
 	callStatus: callStatus, callData: callData, callCheck: callCheck, callTest: callTest, callSetPassword: callSetPassword,
 	callExport: callExport, callClear: callClear, callRestart: callRestart, failedText: failedText,
 	parseCSV: parseCSV, load: load, loadDigest: loadDigest, analyse: analyse, toCSV: toCSV, csvField: csvField, esc: esc,

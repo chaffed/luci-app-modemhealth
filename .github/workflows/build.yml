@@ -83,6 +83,9 @@ jobs:
       - name: Test a T-Mobile gateway's pages with a browser (LuCI and the stand-in panel)
         run: node tests/gateway_pages.test.js
 
+      - name: Test an AT&T gateway's pages in LuCI and the GL panel stand-in (Chrome)
+        run: node tests/att_pages.test.js
+
       - name: Test restarts by Modem Health with a browser (LuCI and the stand-in panel)
         run: node tests/restart_pages.test.js
 

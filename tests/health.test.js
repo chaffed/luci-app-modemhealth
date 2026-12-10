@@ -205,7 +205,7 @@ eq(H.periodVerdict({ hours: 24, readings: [ { level: 'unknown' } ], events: [] }
 /* ----------------------------------------------- limits from the settings */
 var none = H.applySettings(function() { return ''; });
 eq([ none.changed.length, JSON.stringify(none.limits) === JSON.stringify(H.LIMITS) ], [ 0, true ], 'settings: empty settings leave every default');
-eq(H.limitList().length, 25, 'settings: 25 limits with bounds (us_power_1 ... us_power_4 and the 4G/5G ones among them)');
+eq(H.limitList().length, 26, 'settings: 26 limits with bounds (us_power_1 ... us_power_4, the 4G/5G ones and the AT&T one among them)');
 ok(H.limitList().every(function(it) { return H.limitFields(it.key, it.limit).length > 0; }), 'settings: each has at least one bound to set');
 eq(H.limitFields('ds_snr', H.LIMITS.ds_snr).map(function(f) { return f.option; }), [ 'ds_snr_good_min', 'ds_snr_acceptable_min' ],
 	'settings: a limit without an upper bound gets none');
@@ -318,6 +318,28 @@ eq([ H.speedTests([], PLAN, lineOf).n, H.speedTests(null, PLAN, { windowS: W }).
 		eq([ c.channels.filter(function(ch) { return !locked(ch); }).length, out,
 			c.channels.filter(function(ch) { return ch.dir === 'ds' && locked(ch); }).length ], c.expect, 'restarts fixture: ' + c.name);
 	});
+})();
+
+/* AT&T gateways (#56): only the connection and the WAN link are judged;
+ * the messages the backend writes are classified, and a drop seen as two
+ * messages at one check counts once. */
+(function() {
+	var up = H.readingVerdict({ result: 'ok', connectivity: 'Up' }, [], H.LIMITS, null, { line: 'Up', speed_mbps: '1000' });
+	eq([ up.level, up.reasons.length ], [ H.HEALTHY, 0 ], 'att: connection and link up = healthy, nothing else judged');
+	var down = H.readingVerdict({ result: 'ok', connectivity: 'Down' }, [], H.LIMITS, null, { line: 'Down' });
+	eq([ down.level, down.reasons.map(function(r) { return r.kind; }) ], [ H.FAILING, [ 'broadband_down', 'link_down' ] ], 'att: connection or link down = failing');
+	var failed = H.readingVerdict({ result: 'failed', reason: 'timeout' }, [], H.LIMITS, null, { line: 'Up' });
+	eq(failed.level, H.UNKNOWN, 'att: a check that could not read the gateway is unknown, never a fault');
+	eq([ 'Broadband connection Down (was Up)', 'WAN link Down (was Up)', 'Broadband connection up again (was Down)', 'WAN link up again (was Down)',
+		'WAN link speed changed: 1000 Mbps full to 100 Mbps full', 'IPv6 Available to Unavailable' ].map(H.classifyEvent),
+		[ 'wan_down', 'link_down', 'wan_up', 'wan_up', 'link_speed', 'ipv6' ], 'att: the backend\'s messages are classified');
+	ok(H.DISRUPTIVE.wan_down && H.DISRUPTIVE.link_down && H.DISRUPTIVE.link_speed && !H.DISRUPTIVE.wan_up && !H.DISRUPTIVE.ipv6,
+		'att: a drop and a speed change are disruptive; coming back and IPv6 are not');
+	var evs = [ { kind: 'wan_down', first_seen_ts: '100' }, { kind: 'link_down', first_seen_ts: '100' }, { kind: 'wan_down', first_seen_ts: '900' } ];
+	var pv = H.periodVerdict({ hours: 24, readings: [ { level: H.HEALTHY } ], events: evs }, H.LIMITS);
+	var r = pv.reasons.filter(function(x) { return x.kind === 'wan_lost'; })[0];
+	eq([ pv.counts.events.wan_lost, r && r.level ], [ 2, H.MARGINAL ], 'att: two drops in a day (one seen as two messages) = outside the good range');
+	eq(H.LIMITS.wan_drops_per_day.sources, [ 'judgement' ], 'att: the drop limit is marked as Modem Health\'s own judgement');
 })();
 
 console.log(fail ? '\n' + fail + ' check(s) failed' : '\nall checks passed');

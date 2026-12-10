@@ -44,7 +44,7 @@ function router(made, has) {
 		return header + '\n' + Object.keys(made.files).filter(function(n) { return n.indexOf(kind + '/') === 0; }).sort()
 			.map(function(n) { return made.files[n].split('\n').slice(1).filter(Boolean).join('\n'); }).filter(Boolean).join('\n') + '\n';
 	};
-	var all = { readings: text('readings', gen.READINGS), channels: text('channels', gen.CHANNELS), events: text('events', gen.EVENTS), radios: text('radios', gen.RADIOS) };
+	var all = { readings: text('readings', gen.READINGS), channels: text('channels', gen.CHANNELS), events: text('events', gen.EVENTS), radios: text('radios', gen.RADIOS), wan: text('wan', gen.WAN) };
 	var calls = 0;
 	var rpc = { declare: function(o) { return function(since, until) {
 		if (o.method !== 'data') return Promise.resolve({});
@@ -53,7 +53,7 @@ function router(made, has) {
 			var l = t.split('\n').filter(Boolean);
 			return [ l[0] ].concat(l.slice(1).filter(function(r) { var ts = +r.split(',')[0]; return ts >= since && ts <= until; })).join('\n') + '\n';
 		};
-		var reply = { readings: cut(all.readings), channels: cut(all.channels), events: cut(all.events), radios: cut(all.radios), channelmap: made.files['channelmap.csv'] || '',
+		var reply = { readings: cut(all.readings), channels: cut(all.channels), events: cut(all.events), radios: cut(all.radios), wan: cut(all.wan), channelmap: made.files['channelmap.csv'] || '',
 			restarts: made.files['restarts.csv'] ? cut(made.files['restarts.csv']) : '' };
 		if (has.ispy) {
 			/* What the backend passes on of ISPy's file: these columns, without the skipped tests. */
@@ -352,8 +352,8 @@ async function gatewayTests() {
 	ok(/found the signal below the acceptable range, or no radio connected/.test(t), 'gateway report: the weak spell counts as below the acceptable range');
 	var limits = /Limits the values were judged against([\s\S]*?)A value within/.exec(t)[1];
 	ok(/4G \(LTE\) signal power, RSRP/.test(limits) && /5G \(NR\) signal to noise, SS-SINR/.test(limits) && /Tower changes/.test(limits) &&
-		!/Downstream power|T3 time-outs|Losses of downstream sync|Every channel locked/.test(limits),
-		'gateway report: its limits table has the 4G/5G limits and none of the cable modem\'s');
+		!/Downstream power|T3 time-outs|Losses of downstream sync|Every channel locked|WAN link/.test(limits),
+		'gateway report: its limits table has the 4G/5G limits and none of the cable modem\'s or the AT&T gateway\'s');
 	ok(/Teltonika Networks wiki/.test(t) && /3GPP TS 38\.133/.test(t) && !/CableLabs/.test(t), 'gateway report: cites Teltonika and 3GPP, not DOCSIS');
 	ok(/neither 3GPP nor T-Mobile publishes/i.test(t) && /No published standard grades these signal values/.test(t),
 		'gateway report: says plainly that the grades are vendor guidance');
@@ -377,8 +377,109 @@ async function gatewayTests() {
 	/* A cable modem's report is unchanged by all this. */
 	var cm = gen.make(NOW, 3, {}), c = router(cm), ct = text(c.rb.build(await c.mh.loadDigest(NOW - 3 * 86400, NOW, 5), { modem: MODEM }).body);
 	var climits = /Limits the values were judged against([\s\S]*?)A value within/.exec(ct)[1];
-	ok(/^Cable line health report/.test(ct.trim()) && !/RSRP|Teltonika|Tower changes|3GPP/.test(climits) && /Every channel locked/.test(climits),
-		'cable report: no 4G/5G limit or source in its limits table');
+	ok(/^Cable line health report/.test(ct.trim()) && !/RSRP|Teltonika|Tower changes|3GPP|WAN link/.test(climits) && /Every channel locked/.test(climits),
+		'cable report: no 4G/5G or AT&T limit or source in its limits table');
+	ok(!/AT&T|WAN link|broadband connection/i.test(ct) && !/AT&T|WAN link|broadband connection/i.test(t), 'cable and 5G gateway reports: nothing of the AT&T gateway\'s');
+}
+
+/* An AT&T gateway's history (synthetic: gen.makeAtt, #56). It reports no
+ * signal: only its connection, its WAN link and the link's counters. */
+async function attTests() {
+	var made = gen.makeAtt(NOW, 5, { hostile: true }), a = router(made), C = made.counts;
+	var G = await a.mh.loadDigest(NOW - 5 * 86400, NOW, 5);
+	var ATT_MODEM = { type: 'att', model: gen.HOSTILE[2], firmware: '5.33.5', mac: '00:00:5E:00:53:01', maker: 'COMMSCOPE', network: 'Lightspeed', source: 'ETHERNET' };
+	var rep = a.rb.build(G, { modem: ATT_MODEM, generated: NOW, interval: 5, ping_host: '1.1.1.1' }), body = rep.body, t = text(body), page = rep.page();
+	var has = function(re, name) { return ok(re.test(t), name); };
+	ok(G.att === true && G.gateway === false && G.wan && G.wan.n === C.readings - C.failed, 'att: the digest knows it is an AT&T gateway, with a WAN row for every check that read it');
+	ok(/^Internet line health report/.test(t.trim()) && /measured at the customer's AT&T gateway/.test(t) && !/Cable line|5G/.test(t),
+		'att report: says it is about an AT&T gateway, not a cable modem or a 5G gateway');
+	has(/Gateway <script>window\.__xss=3<\/script>S34 · AT&T Lightspeed · Ethernet WAN Firmware 5\.33\.5 Gateway MAC address 00:00:5E:00:53:01/,
+		'att report: the gateway with its network type and connection source');
+	has(/4\. WAN link The gateway reports no signal levels\./, 'att report: section 4 says plainly that the gateway reports no signal levels');
+	has(/The gateway reports no signal levels, so none are judged here\./, 'att report: so does "How this was measured"');
+	ok(!/RSRP|SINR|SNR|dBmV|Uncorrectable|codeword|T3|T4|Teltonika|CableLabs|3GPP|tower|channel|signal (value|below|within|power)/i.test(t.replace(gen.HOSTILE[2], '')),
+		'att report: no signal value, cable or 4G/5G term anywhere');
+	ok(!/\bmodem\b/.test(t), 'att report: the device is called the gateway throughout');
+
+	/* the limits: only those that apply, Modem Health's own */
+	var limits = /Limits the values were judged against([\s\S]*?)A rate within/.exec(t)[1];
+	var rows = /Limits the values were judged against<\/h3><table[^>]*>([\s\S]*?)<\/table>/.exec(body)[1].split('<tr').slice(2).map(function(x) { return text('<tr' + x).trim(); });
+	eq(rows.map(function(x) { return x.replace(/ \[\d\]$/, ''); }), [ 'Connection or WAN link lost (AT&T gateway) none up to 2 per day', 'Outages (no internet) none none',
+		'Gateway restarts none up to 1 per day', 'Checks that found the connection or WAN link down none up to 5 percent of checks' ], 'att limits: only connection losses, outages, restarts and the share of checks with the link down');
+	ok(!/Downstream|Upstream|T3|T4|sync|RSRP|SINR|RSRQ|Tower|4G or 5G|marginal value|locked/.test(limits), 'att limits: no cable or 4G/5G limit');
+	var srcs = /<ol class="note">([\s\S]*?)<\/ol>/.exec(body)[1].split('<li>').slice(1), cite = +/Connection or WAN link lost \(AT&T gateway\) none up to 2 per day \[(\d)\]/.exec(limits)[1];
+	ok(/Modem Health's own threshold/.test(text(srcs[cite - 1])) && srcs.length === 1, 'att limits: the connection-loss limit is cited as Modem Health\'s own judgement, and nothing else is cited');
+
+	/* findings and counts */
+	var judged = C.readings - C.failed;
+	eq([ rep.level, rep.preliminary ], [ 'failing', false ], 'att report: the line had faults; not preliminary');
+	has(new RegExp(C.down + ' of the ' + judged + ' checks that read the gateway \\([0-9.]+%\\) found its broadband connection or WAN link down\\.'), 'att findings: the checks that found the connection down (' + C.down + ')');
+	has(/1 lost broadband connection or WAN link \(0\.2 a day on average\), seen at the checks\./, 'att findings: the connection and the link lost at the same check count once');
+	has(/1 WAN link speed change \(0\.2 a day on average\), seen at the checks\./, 'att findings: the link speed change');
+	has(/1 outage with no internet connection/, 'att findings: the outage while the line was down');
+	ok(C.restarts === 1 && /The gateway restarted 1 time\./.test(t), 'att findings: the gateway restart, from its uptime');
+	ok(C.failed === 1 && /1 check could not read the gateway and is counted as unknown, not as a fault of the line\./.test(t), 'att findings: the failed check is unknown, not a fault');
+	has(new RegExp('Receive errors: ' + a.mh.fmtInt(C.rx_errors) + ', Transmit drops: ' + a.mh.fmtInt(C.tx_drops) + '\\. These are reported, not judged'), 'att findings: the error and drop counters, reported not judged');
+
+	/* section 4: the WAN link */
+	var wanRows = [].concat.apply([], Object.keys(made.files).filter(function(k) { return /^wan\//.test(k); }).map(function(k) { return made.files[k].split('\n').slice(1).filter(Boolean); }));
+	var at100 = wanRows.filter(function(l) { return l.split(',')[3] === '100'; }).length, noV6 = wanRows.filter(function(l) { return /,Unavailable,/.test(l); }).length;
+	has(new RegExp('Checks that read the gateway ' + judged + ' Broadband connection or WAN link down at ' + C.down + ' checks \\('), 'att WAN link: the checks with the connection or link down');
+	has(new RegExp('WAN link speed 1000 Mbit/s at ' + (judged - at100) + ' checks; 100 Mbit/s at ' + at100 + ' checks'), 'att WAN link: each speed seen, with its number of checks (' + at100 + ' at 100 Mbit/s)');
+	has(new RegExp('IPv6 Available at ' + (judged - noV6) + ' checks; Unavailable at ' + noV6 + ' checks'), 'att WAN link: IPv6, available and not');
+	has(/Duplex full at \d+ checks; <b onmouseover=window\.__xss=2>Critical<\/b> at \d+ checks/, 'att WAN link: duplex as reported (markup shown as text)');
+	has(new RegExp('Receive errors ' + a.mh.fmtInt(C.rx_errors) + ' Transmit errors 0 Collisions 0'), 'att counters: receive errors total');
+	has(new RegExp('Transmit drops ' + a.mh.fmtInt(C.tx_drops) + ' Receive errors'), 'att counters: transmit drops total');
+	has(new RegExp('over the ' + (judged - 1) + ' of the ' + judged + ' checks that read the gateway for which that change is known.*reported, not judged: no published limit exists for them'),
+		'att counters: counted only where the change is known (not the first check), and not judged');
+
+	/* section 3: day by day and the times */
+	var dayRows = /<h3>Day by day<\/h3><table[^>]*>([\s\S]*?)<\/table>/.exec(body)[1].split('<tr').slice(2)
+		.map(function(x) { return x.split('<td>').slice(1).map(function(c) { return c.replace(/<[^>]+>/g, '').replace('–', '0').replace(/,/g, ''); }); });
+	var totalRow = dayRows.pop(), col = function(i) { return dayRows.reduce(function(s, x) { return s + (+x[i]); }, 0); };
+	eq([ 1, 2, 3, 4, 5, 6, 7 ].map(col), totalRow.slice(1).map(Number), 'att day by day: each column adds up to its total');
+	eq(totalRow.slice(1).map(Number), [ C.readings, C.failed, C.down, 1, 1, 1, C.restarts ], 'att day by day: checks, failed, connection down, outage, lost connection, speed change, restart');
+	has(/Day Checks Could not read Connection or link down Outages Lost connection or link Link speed changes Restarts/, 'att day by day: the AT&T columns');
+	var times = /Every event, with its time<\/h3>([\s\S]*?)<h[23]>/.exec(body)[1];
+	ok(/Lost broadband connection or WAN link \(1\): /.test(times) && /WAN link speed change \(1\): /.test(times) && /Gateway restart \(1\): /.test(times) && /Outage found \(1\): /.test(times),
+		'att events: the lost connection, the speed change, the restart and the outage, each with its time');
+
+	/* charts */
+	var figs = body.match(/<figcaption>[^<]*/g) || [];
+	eq(figs.map(function(f) { return f.slice(12); }), [ 'WAN link speed (Mbit/s)', 'Receive errors on the WAN link', 'Transmit drops on the WAN link' ], 'att charts: link speed, receive errors and transmit drops');
+	var svgs = body.split('<svg ').slice(1);
+	ok(svgs.length === 3 && svgs.every(function(x) { return /Outage, /.test(x) && /Gateway restarted/.test(x); }) && /receive errors: \d/.test(svgs[1]) && /transmit drops: \d/.test(svgs[2]),
+		'att charts: the outage and the restart marked on each; the counters drawn as bars');
+
+	/* how it was measured */
+	has(/The customer's router reads the AT&T gateway's own status pages \(the ones that need no login\) every 5 minutes/, 'att method: reads the status pages, no login, every 5 minutes');
+	has(/Anything that came and went between two checks \(a short drop of the connection or the link\) is not seen\./, 'att method: what comes and goes between checks is not seen');
+	has(/event log needs the Device Access Code printed on the gateway, so it is not read\./, 'att method: the event log is not read');
+	has(/counted as unknown and never as a fault of the line/, 'att method: doubt resolved in the provider\'s favour');
+
+	/* markup */
+	ok(body.indexOf('&lt;script&gt;window.__xss=3&lt;/script&gt;S34') > 0 && body.indexOf('&lt;b onmouseover=window.__xss=2&gt;Critical&lt;/b&gt;') > 0, 'att markup: the model and the duplex are escaped');
+	ok(!/<script|<img|<b[ >]|onmouseover=|onerror=/i.test(body.replace(/&lt;[\s\S]*?&gt;/g, '')) && !/<script|<link|src=|@import|url\(/i.test(page), 'att markup: none of it is in the report as markup; no script, no outside file');
+	ok(!/undefined|NaN|\[object|%[sdf]|Infinity/.test(t), 'att report: no placeholder or broken number in the text');
+
+	/* loaded whole: the same verdicts */
+	var D = a.mh.analyse(await a.mh.load(NOW - 5 * 86400, NOW, 5), 5);
+	eq([ D.att, D.readings.map(function(r) { return r.verdict.level; }).join(''), D.period.level ], [ true, G.readings.map(function(r) { return r.verdict.level; }).join(''), G.period.level ],
+		'att: loaded whole or as a digest, every reading and the period get the same verdict');
+
+	/* with ISPy's speed tests */
+	var plain = gen.makeAtt(NOW, 5, {});
+	plain.ispy = gen.make(NOW, 5, {}).ispy;
+	var ai = router(plain, { ispy: true }), GI = await ai.mh.loadDigest(NOW - 5 * 86400, NOW, 5);
+	var it = text(ai.rb.build(GI, { modem: Object.assign({}, ATT_MODEM, { model: 'BGW620-700' }), generated: NOW }).body);
+	ok(/Gateway BGW620-700 · AT&T Lightspeed · Ethernet WAN/.test(it), 'att with ISPy: the gateway is named');
+	ok(/5\. Speed tests and line problems/.test(it) && /what the gateway recorded within 5 minutes/.test(it) && /6\. How this was measured/.test(it) &&
+		/Speed tests \(percent of the advertised speed\)/.test(it) && !/\bmodem\b/.test(it) && !/A signal value/.test(it),
+		'att with ISPy: the speed tests are set against what the gateway recorded, with no signal row');
+
+	/* short */
+	var sm = gen.makeAtt(NOW, 1, {}), sr = router(sm), short = sr.rb.build(await sr.mh.loadDigest(NOW - 86400, NOW, 5), { modem: ATT_MODEM });
+	ok(short.preliminary && /Preliminary\./.test(short.body), 'att: under three days of checks is preliminary');
 }
 
 /* Restarts Modem Health made (#39): listed, never held against the line. */
@@ -406,7 +507,7 @@ async function restartTests() {
 		'restarts: loaded whole, the same (and the events have their own kind)');
 }
 
-main().then(gatewayTests).then(restartTests).catch(function(e) { fail++; console.log('FAIL ' + (e.stack || e)); }).then(function() {
+main().then(gatewayTests).then(attTests).then(restartTests).catch(function(e) { fail++; console.log('FAIL ' + (e.stack || e)); }).then(function() {
 	console.log(fail ? '\n' + fail + ' check(s) failed' : '\nall checks passed');
 	process.exit(fail ? 1 : 0);
 });

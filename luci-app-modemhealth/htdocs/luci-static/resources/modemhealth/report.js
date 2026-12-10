@@ -42,8 +42,22 @@ var KIND_ORDER = [ 'sync_loss', 't4', 't3', 't2', 't6', 'mdd_loss' ];
 KIND.cell_change = [ _('tower change'), _('tower changes') ];
 KIND.radio_lost = [ _('lost 4G or 5G connection'), _('lost 4G or 5G connections') ];
 var GW_ORDER = [ 'radio_lost', 'cell_change' ];
-/* Limits that apply only to one kind of device. */
-var CABLE_ONLY = /^(ds_|us_|t3_|t4_|sync_loss_)/, GATEWAY_ONLY = /^(lte_|nr_|cell_changes_|radio_drops_)/;
+/* An AT&T gateway's, written by Modem Health from its status pages. A
+ * lost connection and a lost link found at the same check are one loss
+ * (health.periodVerdict: wan_lost). */
+KIND.wan_lost = [ _('lost broadband connection or WAN link'), _('lost broadband connections or WAN links') ];
+KIND.link_speed = [ _('WAN link speed change'), _('WAN link speed changes') ];
+var ATT_ORDER = [ 'wan_lost', 'link_speed' ];
+/* Limits that apply only to one kind of device. An AT&T gateway reports
+ * no signal, so only these apply to it. */
+var CABLE_ONLY = /^(ds_|us_|t3_|t4_|sync_loss_)/, GATEWAY_ONLY = /^(lte_|nr_|cell_changes_|radio_drops_)/, ATT_ONLY = /^wan_/;
+var ATT_LIMITS = /^(wan_drops_per_day|outages_per_day|reboots_per_day|share_readings_failing)$/;
+/* Their names for an AT&T gateway, where health.js's are a modem's. */
+var ATT_LABEL = { reboots_per_day: _('Gateway restarts'), share_readings_failing: _('Checks that found the connection or WAN link down') };
+/* An AT&T gateway's WAN counters (common.js: WAN_COUNTERS). */
+var COUNTER = { rx_packets: _('Packets received'), tx_packets: _('Packets sent'), rx_drops: _('Receive drops'), tx_drops: _('Transmit drops'),
+	rx_errors: _('Receive errors'), tx_errors: _('Transmit errors'), collisions: _('Collisions') };
+var COUNTERS = [ 'rx_packets', 'tx_packets', 'rx_drops', 'tx_drops', 'rx_errors', 'tx_errors', 'collisions' ];
 
 var LEVEL = { good: _('good'), marginal: _('acceptable, outside the good range'), bad: _('out of spec'), unknown: _('unknown') };
 
@@ -211,7 +225,15 @@ function build(G, o) {
 	var preliminary = R.length > 0 && covered < PRELIMINARY_S;
 	var interval = o.interval || G.interval || 5;
 	var disruptive = (G.events || []).filter(function(e) { return H.DISRUPTIVE[e.kind]; });
-	var gw = !!G.gateway, dev = gw ? _('gateway') : _('modem'), DEV = gw ? _('Gateway') : _('Modem');
+	/* Three kinds of device: a cable modem, a T-Mobile 5G gateway and an
+	 * AT&T gateway. by(cable, tmobile, att) picks what is said for this one.
+	 * A period where no check read an AT&T gateway is told by modem.txt. */
+	var kind = G.att || (!G.gateway && modem.type === 'att' && !Object.keys(G.channels || {}).length) ? 'att' : G.gateway ? 'tmobile' : 'cable';
+	var gw = kind === 'tmobile', att = kind === 'att';
+	var by = function(cable, tmobile, attText) { return att ? attText : gw ? tmobile : cable; };
+	var dev = gw || att ? _('gateway') : _('modem'), DEV = gw || att ? _('Gateway') : _('Modem');
+	var ORDER = by(KIND_ORDER, GW_ORDER, ATT_ORDER);
+	var WAN = G.wan || { n: 0, down: 0, speeds: {}, duplex: {}, ipv6: {}, counted: 0 };
 	var rate = function(count) {
 		return days >= 1 ? _(' (%.1f a day on average)').format(count / days) : '';
 	};
@@ -229,10 +251,11 @@ function build(G, o) {
 		var least = total(outages.map(function(x) { return x.minS || 0; }));
 		say('bad', _('%s with no internet connection, %s in total at the least.').format(n(outages.length, _('outage'), _('outages')), mh.fmtDuration(least)));
 	}
-	(gw ? GW_ORDER : KIND_ORDER).forEach(function(k) {
+	ORDER.forEach(function(k) {
 		if (!ev[k]) return;
-		var level = (P.reasons.filter(function(r) { return r.kind === k; })[0] || {}).level || (k === 't3' || k === 'cell_change' ? 'good' : 'bad');
-		say(level, n(ev[k], KIND[k][0], KIND[k][1]) + rate(ev[k]) + (gw ? _(', seen at the checks.') : _(' in the modem\'s own log.')));
+		/* No limit judges a link speed change: a remark, not a fault. */
+		var level = (P.reasons.filter(function(r) { return r.kind === k; })[0] || {}).level || (k === 't3' || k === 'cell_change' ? 'good' : k === 'link_speed' ? 'marginal' : 'bad');
+		say(level, n(ev[k], KIND[k][0], KIND[k][1]) + rate(ev[k]) + (gw || att ? _(', seen at the checks.') : _(' in the modem\'s own log.')));
 	});
 	if (regs.length)
 		say('marginal', _('The modem had to register with the ISP\'s network again %s without being restarted.').format(n(regs.length, _('time'), _('times'))));
@@ -245,25 +268,33 @@ function build(G, o) {
 				tried.length ? _('; %s could not be made').format(n(tried.length, _('more attempt'), _('more attempts'))) : '',
 				n(ownReboots.length, _('%s restart').format(dev), _('%s restarts').format(dev)), n(ownOutages.length, _('outage'), _('outages'))));
 	if (failing)
-		say('bad', (gw ? _('%s of the %s that read the gateway (%s) found the signal below the acceptable range, or no radio connected.')
-			: _('%s of the %s that read the modem (%s) found at least one value out of spec.'))
+		say('bad', by(_('%s of the %s that read the modem (%s) found at least one value out of spec.'),
+			_('%s of the %s that read the gateway (%s) found the signal below the acceptable range, or no radio connected.'),
+			_('%s of the %s that read the gateway (%s) found its broadband connection or WAN link down.'))
 			.format(failing, n(judged, _('check'), _('checks')), pct(failing, judged)));
 	if (degraded)
-		say('marginal', (gw ? _('%s of the %s that read the gateway (%s) found the signal outside the good range but acceptable.')
-			: _('%s of the %s that read the modem (%s) found a value outside the good range but within spec.'))
+		say('marginal', by(_('%s of the %s that read the modem (%s) found a value outside the good range but within spec.'),
+			_('%s of the %s that read the gateway (%s) found the signal outside the good range but acceptable.'),
+			_('%s of the %s that read the gateway (%s) found a value outside the good range.'))
 			.format(degraded, n(judged, _('check'), _('checks')), pct(degraded, judged)));
 	if (uncKnown && unc > 0)
 		say('info', _('The modem counted %s uncorrectable codewords (data that was lost and had to be sent again) and %s corrected ones. These are reported, not judged: no published limit exists for them.')
 			.format(mh.fmtInt(unc), mh.fmtInt(corr)));
+	var lossy = [ 'rx_errors', 'tx_errors', 'rx_drops', 'tx_drops', 'collisions' ].filter(function(k) { return WAN[k] > 0; });
+	if (att && lossy.length)
+		say('info', _('The gateway\'s WAN link counters in this period (section 4): %s. These are reported, not judged: no published limit exists for them.')
+			.format(lossy.map(function(k) { return '%s: %s'.format(COUNTER[k], mh.fmtInt(WAN[k])); }).join(', ')));
 	if (failed.length)
 		say('info', _('%s could not read the %s and %s counted as unknown, not as a fault of the line.')
 			.format(n(failed.length, _('check'), _('checks')), dev, failed.length === 1 ? _('is') : _('are')));
 	/* ISPy's speed tests, lined up with the above (null: ISPy has none). */
 	var ST = G.speedTests || null, sc = ST ? ST.counts : null, win = ST ? Math.round(ST.windowS / 60) : 0;
 	if (ST && sc.slow.total)
-		say('info', _('%d of %s started within %d minutes of a line problem the modem recorded%s%s (section 5).').format(sc.slow.problem,
+		say('info', (att ? _('%d of %s started within %d minutes of a line problem the gateway recorded%s%s (section 5).')
+			: _('%d of %s started within %d minutes of a line problem the modem recorded%s%s (section 5).')).format(sc.slow.problem,
 			n(sc.slow.total, _('slow speed test'), _('slow speed tests')), win,
-			sc.slow.unknown ? _(' (for %d it is not known: no check read the modem then)').format(sc.slow.unknown) : '',
+			sc.slow.unknown ? (att ? _(' (for %d it is not known: no check read the gateway then)')
+				: _(' (for %d it is not known: no check read the modem then)')).format(sc.slow.unknown) : '',
 			sc.fine.total ? _('; so did %d of %s').format(sc.fine.problem, n(sc.fine.total, _('test that was not slow'), _('tests that were not slow'))) : ''));
 
 	var problems = findings.filter(function(f) { return f.level === 'bad' || f.level === 'marginal'; }).length;
@@ -284,8 +315,10 @@ function build(G, o) {
 		level = 'healthy';
 		headline = failed.length
 			? _('No problems found in the %s that read the %s.').format(n(judged, _('check'), _('checks')), dev)
-			: (gw ? _('No problems found. Every one of the %s found the signal within the good range, with no outage, tower change or lost radio held against the line.')
-				: _('No problems found. Every one of the %s found the signal within the good range, and the modem logged no outage, time-out or loss of sync.')).format(n(judged, _('check'), _('checks')));
+			: by(_('No problems found. Every one of the %s found the signal within the good range, and the modem logged no outage, time-out or loss of sync.'),
+				_('No problems found. Every one of the %s found the signal within the good range, with no outage, tower change or lost radio held against the line.'),
+				_('No problems found. Every one of the %s found the broadband connection and the WAN link up, with no outage or lost connection held against the line.'))
+				.format(n(judged, _('check'), _('checks')));
 	}
 	else
 		headline = _('The line worked in this period, with the remarks below.');
@@ -303,10 +336,14 @@ function build(G, o) {
 	/* ------------------------------------------------- 2 modem and line */
 	var reasons = {};
 	failed.forEach(function(r) { reasons[r.reason || '?'] = (reasons[r.reason || '?'] || 0) + 1; });
+	/* An AT&T gateway: its network type and connection source, as its
+	 * status page names them ("Lightspeed", "ETHERNET"). */
+	var attKind = [ modem.network ? _('AT&T %s').format(modem.network) : _('AT&T gateway'),
+		!modem.source ? '' : /^ethernet$/i.test(modem.source) ? _('Ethernet WAN') : _('%s WAN').format(modem.source) ];
 	var kv = [
-		[ DEV, [ modem.model, gw ? _('T-Mobile 5G Home Internet gateway') : modem.docsis ].filter(Boolean).join(' · ') || _('not read yet') ],
+		[ DEV, [ modem.model ].concat(by([ modem.docsis ], [ _('T-Mobile 5G Home Internet gateway') ], attKind)).filter(Boolean).join(' · ') || _('not read yet') ],
 		[ _('Firmware'), modem.firmware || '–' ],
-		[ gw ? _('Gateway MAC address') : _('Modem MAC address'), modem.mac || '–' ]
+		[ gw || att ? _('Gateway MAC address') : _('Modem MAC address'), modem.mac || '–' ]
 	];
 	if (sub.isp) kv.push([ _('Provider'), sub.isp ]);
 	if (sub.subscriber) kv.push([ _('Subscriber'), sub.subscriber ]);
@@ -315,7 +352,7 @@ function build(G, o) {
 	kv.push([ _('Period of this report'), '%s to %s'.format(mh.fmtTime(G.since), mh.fmtTime(G.until)) ]);
 	kv.push([ _('First and last check in it'), first != null ? '%s to %s (%s)'.format(mh.fmtTime(first), mh.fmtTime(last), mh.fmtDuration(covered)) : _('none') ]);
 	kv.push([ _('Checks made'), n(R.length, _('check'), _('checks')) + _(', one every %d minutes').format(interval) ]);
-	kv.push([ gw ? _('Checks that could not read the gateway') : _('Checks that could not read the modem'), failed.length
+	kv.push([ gw || att ? _('Checks that could not read the gateway') : _('Checks that could not read the modem'), failed.length
 		? '%d (%s)'.format(failed.length, Object.keys(reasons).sort().map(function(k) { return '%s: %d'.format(k, reasons[k]); }).join(', '))
 		: '0' ]);
 	kv.push([ _('Times in this report'), _('%s, the time zone of the device that made it').format(zone(o.generated || G.until)) ]);
@@ -335,7 +372,18 @@ function build(G, o) {
 		if (r.agg && r.agg.unc != null) d.unc += r.agg.unc;
 	});
 	var stamp = function(d, what, ts) { (d.times[what] = d.times[what] || []).push(clock(ts)); };
-	disruptive.forEach(function(e) { var d = dayOf(e.ts); d.kinds[e.kind] = (d.kinds[e.kind] || 0) + 1; stamp(d, e.kind, e.ts); });
+	/* An AT&T gateway's connection and link lost at the same check: one
+	 * loss, as the period counts it (health.periodVerdict). */
+	var lostAtCheck = {};
+	disruptive.forEach(function(e) {
+		var k = e.kind;
+		if (att && (k === 'wan_down' || k === 'link_down')) {
+			if (lostAtCheck[e.first_seen_ts || e.ts]) return;
+			lostAtCheck[e.first_seen_ts || e.ts] = 1;
+			k = 'wan_lost';
+		}
+		var d = dayOf(e.ts); d.kinds[k] = (d.kinds[k] || 0) + 1; stamp(d, k, e.ts);
+	});
 	regs.forEach(function(r) { var ts = r.events[0].ts, d = dayOf(ts); d.regs++; stamp(d, 'reg', ts); });
 	reboots.forEach(function(r) { var ts = +r.boot_ts || +r.ts, d = dayOf(ts); d.restarts++; stamp(d, 'restart', ts); });
 	outages.forEach(function(x) { var d = dayOf(x.start); d.outages++; stamp(d, 'outage', x.start); });
@@ -344,15 +392,17 @@ function build(G, o) {
 	var z = function(v) { return v ? String(v) : '–'; };
 	var dayRow = function(d, label) {
 		var k = d.kinds;
+		if (att) return [ label, d.checks, z(d.failed), z(d.failing), z(d.outages), z(k.wan_lost), z(k.link_speed), z(d.restarts) ];
 		if (gw) return [ label, d.checks, z(d.failed), z(d.failing), z(d.degraded), z(d.outages), z(k.cell_change), z(k.radio_lost), z(d.restarts) ];
 		return [ label, d.checks, z(d.failed), z(d.failing), z(d.degraded), z(d.outages), z(k.sync_loss), z(k.t3), z(k.t4),
 			z((k.t2 || 0) + (k.t6 || 0) + (k.mdd_loss || 0)), z(d.regs), z(d.restarts), uncKnown ? mh.fmtInt(d.unc) : '–' ];
 	};
 	var totals = { checks: R.length, failed: failed.length, failing: failing, degraded: degraded, outages: outages.length,
 		kinds: ev, regs: regs.length, restarts: reboots.length, unc: unc };
-	var dayTable = table(gw ? [ _('Day'), _('Checks'), _('Could not read'), _('Below acceptable'), _('Outside good range'), _('Outages'),
-		_('Tower changes'), _('Lost 4G/5G'), _('Restarts') ] : [ _('Day'), _('Checks'), _('Could not read'), _('Out of spec'), _('Outside good range'), _('Outages'),
+	var dayTable = table(by([ _('Day'), _('Checks'), _('Could not read'), _('Out of spec'), _('Outside good range'), _('Outages'),
 		_('Losses of sync'), _('T3'), _('T4'), _('Other time-outs'), _('Re-registrations'), _('Restarts'), _('Uncorrectable') ],
+		[ _('Day'), _('Checks'), _('Could not read'), _('Below acceptable'), _('Outside good range'), _('Outages'), _('Tower changes'), _('Lost 4G/5G'), _('Restarts') ],
+		[ _('Day'), _('Checks'), _('Could not read'), _('Connection or link down'), _('Outages'), _('Lost connection or link'), _('Link speed changes'), _('Restarts') ]),
 		dayList.map(function(d) { return dayRow(d, d.day); }).concat(dayList.length > 1 ? [ { cls: 'total', cells: dayRow(totals, _('Total')) } ] : []), 'days');
 
 	var outageTable = allOutages.length ? table([ _('First check that found it down'), _('What did not answer'), _('Lasted at least'), _('Lasted at most'), _('Checks that found it down') ],
@@ -374,13 +424,13 @@ function build(G, o) {
 	if (o.times !== false) {
 		var withTimes = dayList.filter(function(d) { return Object.keys(d.times).length; });
 		timesHtml = '<h3>' + esc(_('Every event, with its time')) + '</h3>' + (withTimes.length ? withTimes.map(function(d) {
-			return '<p class="times"><strong>' + esc(d.day) + '</strong><br>' + (gw ? GW_ORDER : KIND_ORDER).concat([ 'reg', 'restart', 'outage' ]).filter(function(k) { return d.times[k]; }).map(function(k) {
+			return '<p class="times"><strong>' + esc(d.day) + '</strong><br>' + ORDER.concat([ 'reg', 'restart', 'outage' ]).filter(function(k) { return d.times[k]; }).map(function(k) {
 				var name = KIND[k] ? KIND[k][0].charAt(0).toUpperCase() + KIND[k][0].slice(1) : what[k];
 				return esc('%s (%d): %s'.format(name, d.times[k].length, d.times[k].join(', ')));
 			}).join('<br>') + '</p>';
 		}).join('') : '<p>' + esc(_('None in this period.')) + '</p>');
 	}
-	var failedHtml = failed.length ? '<h3>' + esc(gw ? _('Checks that could not read the gateway') : _('Checks that could not read the modem')) + '</h3>' +
+	var failedHtml = failed.length ? '<h3>' + esc(gw || att ? _('Checks that could not read the gateway') : _('Checks that could not read the modem')) + '</h3>' +
 		(failed.length <= 60
 			? table([ _('Time'), _('Why') ], failed.map(function(r) { return [ mh.fmtTime(+r.ts), mh.failedText(r.reason) ]; }))
 			: '<p>' + esc(_('%d checks; their number per day is in the table above, and each one is in the exported data.').format(failed.length)) + '</p>') : '';
@@ -452,6 +502,32 @@ function build(G, o) {
 		})) + (troubled.length > 12 ? '<p class="note">' + esc(_('The 12 channels with the most checks out of spec, of %d with any remark.').format(troubled.length)) + '</p>' : '')
 		: '<p>' + esc(_('No channel had a value outside the good range at any check.')) + '</p>';
 
+	/* An AT&T gateway's WAN link: what it reported, counted over the checks
+	 * that read it. Its counters are the change since the check before. */
+	var wanHtml = '';
+	if (att) {
+		var seen = function(tally, name) {
+			var keys = Object.keys(tally).sort(function(a, b) { return tally[b] - tally[a] || (+b || 0) - (+a || 0) || (a < b ? -1 : 1); });
+			return keys.length ? keys.map(function(k) { return _('%s at %s').format(name ? name(k) : k, n(tally[k], _('check'), _('checks'))); }).join('; ') : _('not reported');
+		};
+		var wanRows = [
+			[ _('Checks that read the gateway'), String(WAN.n) ],
+			[ _('Broadband connection or WAN link down'), WAN.down ? { html: mark('bad', _('at %s (%s)').format(n(WAN.down, _('check'), _('checks')), pct(WAN.down, WAN.n))) } : _('at no check') ],
+			[ _('WAN link speed'), seen(WAN.speeds, function(k) { return mh.fmtMbps(+k); }) ],
+			[ _('Duplex'), seen(WAN.duplex) ],
+			[ _('IPv6'), seen(WAN.ipv6) ]
+		];
+		wanHtml = '<p>' + esc(_('The gateway reports no signal levels. Its status pages show only whether its broadband connection and its WAN link were up, the link\'s speed and duplex, whether IPv6 was available, and the link\'s packet counters. So no signal is judged here: a check is judged only on whether the connection and the link were up.')) + '</p>' +
+			'<table class="kv"><tbody>' + wanRows.map(function(r) {
+				return '<tr><th>' + esc(r[0]) + '</th><td>' + (r[1] && r[1].html != null ? r[1].html : esc(r[1])) + '</td></tr>';
+			}).join('') + '</tbody></table>' +
+			'<h3>' + esc(_('WAN link counters')) + '</h3>' +
+			(WAN.counted ? table([ _('Counter'), _('Total in this period') ], COUNTERS.map(function(k) { return [ COUNTER[k], WAN[k] != null ? mh.fmtInt(WAN[k]) : '–' ]; })) +
+				'<p class="note">' + esc(_('Added up from the change in the gateway\'s own counters between checks, over the %d of the %s that read the gateway for which that change is known (it is not known for the first check). These counters are reported, not judged: no published limit exists for them.')
+					.format(WAN.counted, n(WAN.n, _('check'), _('checks')))) + '</p>'
+				: '<p>' + esc(_('No check in this period could tell the change in the gateway\'s counters.')) + '</p>');
+	}
+
 	/* The time axis every chart shares, with the outages shaded and a tick
 	 * for each stretch that had events. */
 	var charts = '', MAX = 350, to = G.until;
@@ -469,9 +545,32 @@ function build(G, o) {
 		Object.keys(common).forEach(function(k) { if (opt[k] == null) opt[k] = common[k]; });
 		return '<figure><figcaption>' + esc(title) + '</figcaption><p class="note">' + esc(note) + '</p>' + legend(leg) + mh.chartSVG(opt) + '</figure>';
 	};
-	var chartKey = gw ? _('Red shading: an outage. Red ticks at the top: tower changes and lost radios. Purple ticks: gateway restarts.')
-		: _('Red shading: an outage. Red ticks at the top: losses of sync and time-outs. Purple ticks: modem restarts.');
-	if (good.length && gw) {
+	var chartKey = by(_('Red shading: an outage. Red ticks at the top: losses of sync and time-outs. Purple ticks: modem restarts.'),
+		_('Red shading: an outage. Red ticks at the top: tower changes and lost radios. Purple ticks: gateway restarts.'),
+		_('Red shading: an outage. Red ticks at the top: a lost connection or WAN link, or a link speed change. Purple ticks: gateway restarts.'));
+	if (good.length && att) {
+		var wpts = function(f) { return R.map(function(r) { var w = r.result === 'ok' && r.agg ? r.agg.wan : null; return [ +r.ts, w ? f(w) : null ]; }); };
+		var WW = null, wcut = function(f, agg) {
+			var s = slots(wpts(f), from, to, MAX, agg);
+			if (s.width) WW = s.width;
+			return s.points;
+		};
+		/* The speed only while the link was up: a link that is down has none. */
+		var linkSpeed = wcut(function(w) { return /^up$/i.test(w.line || '') ? w.speed : null; }, lowest);
+		var rxErrors = wcut(function(w) { return w.rx_errors; }, total), txDrops = wcut(function(w) { return w.tx_drops; }, total);
+		common.gap = Math.max((WW || interval * 60) * 3, 900);
+		common.interval = WW || interval * 60;
+		var counted = WW ? _('Added up over each %s.').format(mh.fmtDuration(WW)) : _('Counted since the check before.');
+		charts = fig(_('WAN link speed (Mbit/s)'), _('The speed the gateway reported for its WAN link at each check, while the link was up.') +
+				(WW ? _(' Each point stands for %s: the lowest speed of that stretch.').format(mh.fmtDuration(WW)) : ''),
+				{ zero: true, series: [ { name: _('link speed'), color: mh.C.series[0], points: linkSpeed } ] }, [ { name: _('link speed'), color: mh.C.series[0] } ]) +
+			fig(_('Receive errors on the WAN link'), _('Packets the gateway received with errors.') + ' ' + counted,
+				{ zero: true, series: [ { name: _('receive errors'), color: mh.C.bad, points: rxErrors, bars: true } ] }, [ { name: _('receive errors'), color: mh.C.bad } ]) +
+			fig(_('Transmit drops on the WAN link'), _('Packets the gateway dropped when sending.') + ' ' + counted,
+				{ zero: true, series: [ { name: _('transmit drops'), color: mh.C.series[1], points: txDrops, bars: true } ] }, [ { name: _('transmit drops'), color: mh.C.series[1] } ]) +
+			'<p class="note">' + esc(chartKey + ' ' + _('A break in the line: no check, a check that could not read the gateway, or the link down. The counters are reported, not judged: no published limit exists for them.')) + '</p>';
+	}
+	else if (good.length && gw) {
 		var gpts = function(tech, k) { return R.map(function(r) { var x = r.result === 'ok' && r.agg && r.agg.radio ? r.agg.radio[tech] : null; return [ +r.ts, x ? x[k] : null ]; }); };
 		var GW = null, gcut = function(tech, k) {
 			var s = slots(gpts(tech, k), from, to, MAX, lowest);
@@ -541,17 +640,20 @@ function build(G, o) {
 			.filter(function(g) { return sc[g[0]].total; });
 		var STATE = {
 			outage: _('An outage (no internet)'),
-			events: gw ? _('A tower change or a lost 4G/5G connection') : _('A loss of sync or time-out in the modem\'s log'),
-			out_of_spec: _('A signal value out of spec'),
+			events: by(_('A loss of sync or time-out in the modem\'s log'), _('A tower change or a lost 4G/5G connection'),
+				_('A lost connection or WAN link, or a link speed change')),
+			out_of_spec: att ? _('A check that found the connection or WAN link down') : _('A signal value out of spec'),
 			marginal: _('A signal value outside the good range, but within spec'),
-			clear: _('Nothing: the checks around the test found every value good'),
-			unknown: _('Not known: no check read the modem then')
+			clear: att ? _('Nothing: the checks around the test found the connection and the link up') : _('Nothing: the checks around the test found every value good'),
+			unknown: att ? _('Not known: no check read the gateway then') : _('Not known: no check read the modem then')
 		};
 		var across = function(label, key, cls) {
 			return { cls: cls, cells: [ label ].concat(groups.map(function(g) { return sc[g[0]][key]; })) };
 		};
 		var stateRows = [];
 		H.LINE_STATES.forEach(function(k) {
+			/* An AT&T gateway's checks are never judged "outside the good range". */
+			if (att && k === 'marginal') return;
 			stateRows.push(across(STATE[k], k));
 			if (k === 'out_of_spec') stateRows.push(across(_('A line problem (the three above together)'), 'problem', 'total'));
 		});
@@ -563,7 +665,8 @@ function build(G, o) {
 			(advertised
 				? _('A test is called slow when its %s speed was below 80%% of the advertised speed set in ISPy (%s).').format(judgedOn, advertised)
 				: _('No advertised speed is set in ISPy, so no test is called slow or not slow here.')) + ' ' +
-			_('Each test is set against what the modem recorded within %d minutes of the moment the test started.').format(win);
+			(att ? _('Each test is set against what the gateway recorded within %d minutes of the moment the test started.')
+				: _('Each test is set against what the modem recorded within %d minutes of the moment the test started.')).format(win);
 		var speedFacts = [];
 		if (advertised && ran) {
 			speedFacts.push(sc.slow.total
@@ -580,7 +683,8 @@ function build(G, o) {
 		var chart = mh.speedChart(ST, { from: from, to: to, max: MAX });
 		var speedFig = fig(chart.percent ? _('Speed tests (percent of the advertised speed)') : _('Speed tests (Mbit/s)'),
 			_('Each dot is one test, at the time it started.') + (chart.stretch ? ' ' + _('Where tests are too close together to draw, the slowest of each %s is shown.').format(mh.fmtDuration(chart.stretch)) : '') +
-				(chart.before ? ' ' + _('%s from before the first check of the modem are in the table but not in this chart.').format(n(chart.before, _('test'), _('tests'))) : ''),
+				(chart.before ? ' ' + (att ? _('%s from before the first check of the gateway are in the table but not in this chart.')
+					: _('%s from before the first check of the modem are in the table but not in this chart.')).format(n(chart.before, _('test'), _('tests'))) : ''),
 			{ zero: true, suffix: chart.chart.suffix, tickStep: chart.chart.tickStep, series: chart.chart.series, bands: chart.chart.bands, marks: marks.concat(chart.chart.marks) }, chart.legend) +
 			'<p class="note">' + esc(chartKey + (chart.chart.marks.length ? ' ' + _('Grey ticks at the bottom: speed tests that did not complete.') : '')) + '</p>';
 		var slow = ST.tests.filter(function(t) { return t.group === 'slow'; }), SHOWN = 40;
@@ -599,15 +703,16 @@ function build(G, o) {
 			return r && +r.ts <= ts + ST.windowS && r.agg && r.agg.unc != null ? mh.fmtInt(r.agg.unc) : '–';
 		};
 		var slowHtml = slow.length ? '<h3>' + esc(_('The slow tests')) + '</h3>' +
-			table([ _('Test started'), _('Download'), _('Upload'), _('Within %d minutes, the modem recorded').format(win) ].concat(uncKnown ? [ _('Uncorrectable codewords at the next check') ] : []),
+			table([ _('Test started'), _('Download'), _('Upload'), (att ? _('Within %d minutes, the gateway recorded') : _('Within %d minutes, the modem recorded')).format(win) ].concat(uncKnown ? [ _('Uncorrectable codewords at the next check') ] : []),
 				slow.slice(-SHOWN).map(function(t) {
 					return [ mh.fmtTime(t.ts), speedCell(t.down, t.downShare, t.slowDown), speedCell(t.up, t.upShare, t.slowUp), STATE[t.line] ].concat(uncKnown ? [ lostAt(t.ts) ] : []);
 				}), 'days') + '<p class="note">' + esc((slow.length > SHOWN ? _('The %d most recent of %d slow tests.').format(SHOWN, slow.length) + ' ' : '') +
 				_('In brackets: the share of the advertised speed.') + (uncKnown ? ' ' + _('Uncorrectable codewords: data the modem lost, as counted by the first check after the test started. That count runs from the check before it, so it covers the start of the test. It is reported, not judged: no published limit exists for it.') : '') +
 				' ' + _('ISPy\'s own report and results file hold every test.')) + '</p>' : '';
 		speedHtml = '<p>' + esc(intro) + '</p>' + (speedFacts.length ? list(speedFacts) : '') +
-			table([ _('Within %d minutes of the test, the modem recorded').format(win) ].concat(groups.map(function(g) { return g[1]; })), stateRows) +
-			'<p class="note">' + esc(_('Each test is counted once, in the first row that applies. A line problem is one of the first three rows; a value outside the good range but within spec is shown apart and not counted as one.')) + '</p>' +
+			table([ (att ? _('Within %d minutes of the test, the gateway recorded') : _('Within %d minutes of the test, the modem recorded')).format(win) ].concat(groups.map(function(g) { return g[1]; })), stateRows) +
+			'<p class="note">' + esc(att ? _('Each test is counted once, in the first row that applies. A line problem is one of the first three rows.')
+				: _('Each test is counted once, in the first row that applies. A line problem is one of the first three rows; a value outside the good range but within spec is shown apart and not counted as one.')) + '</p>' +
 			'<p class="note">' + esc(_('This table shows what happened at the same time; that alone does not prove the cause. A test can also be slow because of the home network, the router\'s load or the test server; ISPy\'s own report deals with those.')) + '</p>' +
 			speedFig + slowHtml;
 	}
@@ -619,39 +724,52 @@ function build(G, o) {
 			return '[' + (cited.indexOf(k) + 1) + ']';
 		}).join(' ');
 	};
-	var limitRows = H.limitList(L).filter(function(it) { return !(gw ? CABLE_ONLY : GATEWAY_ONLY).test(it.key); }).map(function(it) {
+	var applies = function(key) { return att ? ATT_LIMITS.test(key) : !(gw ? CABLE_ONLY : GATEWAY_ONLY).test(key) && !ATT_ONLY.test(key); };
+	var limitRows = H.limitList(L).filter(function(it) { return applies(it.key); }).map(function(it) {
 		var l = it.limit, scale = l.unit === 'share' ? 100 : 1, unit = l.unit === 'share' ? _('percent of checks') : l.unit;
-		return [ l.label + (l.default ? _(' (changed by the owner; default: good %s, acceptable %s)').format(range(l.default.good, scale), range(l.default.marginal, scale)) : ''),
+		return [ (att && ATT_LABEL[it.key] || l.label) + (l.default ? _(' (changed by the owner; default: good %s, acceptable %s)').format(range(l.default.good, scale), range(l.default.marginal, scale)) : ''),
 			range(l.good, scale, unit), range(l.marginal, scale, unit), cite(l.sources) ];
 	});
-	if (!gw) limitRows.push([ L.lock.label, _('locked'), '–', cite(L.lock.sources) ]);
+	if (kind === 'cable') limitRows.push([ L.lock.label, _('locked'), '–', cite(L.lock.sources) ]);
 	var sourcesHtml = '<ol class="note">' + cited.map(function(k) {
 		var s = H.SOURCES[k];
 		return '<li>' + esc(s.title) + (s.url ? ' – <a href="' + esc(s.url) + '">' + esc(s.url) + '</a>' : '') + (s.note ? ' – ' + esc(s.note) : '') + '</li>';
 	}).join('') + '</ol>';
-	var how = '<p>' + esc((gw
-		? _('The customer\'s router reads the 5G gateway\'s own status (the same values the gateway\'s web page and app show; no login is needed) every %d minutes and stores what it reports for each 4G and 5G radio: band, signal bars, RSRP, RSRQ, SINR, RSSI and the tower it is connected to, and whether the gateway is registered on the network. At the same check it sends three pings to the gateway and three to %s. Nothing is measured by the router itself except those pings.')
-		: _('The customer\'s router logs in to the cable modem\'s own status pages every %d minutes and stores what the modem reports: each channel\'s power, signal-to-noise ratio, lock state and error counters, and the modem\'s event log. At the same check it sends three pings to the modem and three to %s. Nothing is measured by the router itself except those pings.'))
+	var how = '<p>' + esc(by(_('The customer\'s router logs in to the cable modem\'s own status pages every %d minutes and stores what the modem reports: each channel\'s power, signal-to-noise ratio, lock state and error counters, and the modem\'s event log. At the same check it sends three pings to the modem and three to %s. Nothing is measured by the router itself except those pings.'),
+		_('The customer\'s router reads the 5G gateway\'s own status (the same values the gateway\'s web page and app show; no login is needed) every %d minutes and stores what it reports for each 4G and 5G radio: band, signal bars, RSRP, RSRQ, SINR, RSSI and the tower it is connected to, and whether the gateway is registered on the network. At the same check it sends three pings to the gateway and three to %s. Nothing is measured by the router itself except those pings.'),
+		_('The customer\'s router reads the AT&T gateway\'s own status pages (the ones that need no login) every %d minutes and stores what they report: whether the broadband connection is up, the WAN link\'s state, speed and duplex, whether IPv6 is available, and the link\'s packet, drop, error and collision counters. At the same check it sends three pings to the gateway and three to %s. Nothing is measured by the router itself except those pings.'))
 		.format(interval, o.ping_host || '1.1.1.1')) + '</p>' +
 		(gw ? '<p class="note">' + esc(_('No published standard grades these signal values: 3GPP defines only the range a device may report, and T-Mobile publishes no thresholds. The grades used here are Teltonika\'s published recommendations, which Digi\'s agree with; they are a router maker\'s guidance, cited as such.')) + '</p>' : '') +
+		(att ? '<p class="note">' + esc(_('The gateway reports no signal levels, so none are judged here. A check is judged only on whether the gateway reported its broadband connection and its WAN link up. Its counters are reported, not judged: no published limit exists for them. No published threshold is known for any of this; the limits below are Modem Health\'s own.')) + '</p>' : '') +
 		'<h3>' + esc(_('Limits the values were judged against')) + '</h3>' +
 		table([ _('Value'), _('Good'), _('Acceptable'), _('Source') ], limitRows) + sourcesHtml +
-		'<p class="note">' + esc(gw ? _('A value within "good" is good; outside "good" but within "acceptable" is reported as outside the good range; outside "acceptable" is below the acceptable range. A check is below acceptable if any radio is, or if no radio is connected. Rates are per day.')
-			: _('A value within "good" is good; outside "good" but within "acceptable" is reported as outside the good range; outside "acceptable" is out of spec. A check is out of spec if any channel is. Rates are per day.')) + '</p>' +
+		'<p class="note">' + esc(by(_('A value within "good" is good; outside "good" but within "acceptable" is reported as outside the good range; outside "acceptable" is out of spec. A check is out of spec if any channel is. Rates are per day.'),
+			_('A value within "good" is good; outside "good" but within "acceptable" is reported as outside the good range; outside "acceptable" is below the acceptable range. A check is below acceptable if any radio is, or if no radio is connected. Rates are per day.'),
+			_('A rate within "good" is good; outside "good" but within "acceptable" is reported as outside the good range; outside "acceptable" is a fault. A check finds the connection or WAN link down when the gateway reports either one anything but up. Rates are per day.'))) + '</p>' +
 		'<h3>' + esc(_('Where doubt was resolved in the provider\'s favour')) + '</h3>' + list([
 			_('A check that could not read the %s is counted as unknown and never as a fault of the line.').format(dev),
 			_('An outage is counted from the first to the last check that found the internet unreachable. What happened between two checks is not known, so the shortest duration the checks prove is the one stated.'),
 			_('One or two lost pings out of three are not an outage.'),
 			_('After more than 30 minutes without a check (the router was off, for example), an outage is not assumed to have gone on.'),
-		].concat(gw ? [
+		].concat(by([
+			_('Uncorrectable codewords are reported but not judged, because no published limit exists for them.')
+		], [
 			_('A signal value outside the range 3GPP lets a device report is treated as no reading, not as bad signal.'),
 			_('Two tower changes a day are not held against the line: gateways also report brief false changes.')
-		] : [
-			_('Uncorrectable codewords are reported but not judged, because no published limit exists for them.')
-		]).concat(ST ? [
+		], [
+			_('The broadband connection and the WAN link lost at the same check count as one loss.'),
+			_('The packet, drop, error and collision counters are reported but not judged, because no published limit exists for them. A check whose change since the check before is not known is left out of their totals.')
+		])).concat(ST ? [
 			_('A speed test is credited, as in ISPy, with the higher of what the test measured and the traffic counted on the router\'s WAN port while it ran. A test that did not complete is not counted as slow, and a test with nothing recorded near it is counted as not known, never as during a line problem.')
 		] : [])) +
-		'<h3>' + esc(_('What the router can and cannot see')) + '</h3>' + list(gw ? [
+		'<h3>' + esc(_('What the router can and cannot see')) + '</h3>' + list(att ? [
+			_('It sees what the gateway\'s status pages show at each check. Anything that came and went between two checks (a short drop of the connection or the link) is not seen.'),
+			_('The gateway\'s own event log needs the Device Access Code printed on the gateway, so it is not read.'),
+			_('It does not see AT&T\'s side of the line: the levels at AT&T\'s equipment, what the network did, or the cause of a fault.'),
+			_('Changes of the connection, the link, its speed and IPv6 are found by comparing one check with the one before.'),
+			ST ? _('It does not measure speed itself. The speed tests in section 5 were made by ISPy, a separate app on the same router, and are shown as ISPy recorded them.')
+				: _('It does not measure speed.')
+		] : gw ? [
 			_('It sees what the gateway reports at each check. Anything that came and went between two checks (a short drop, a tower change and back) is not seen: the gateway keeps no event log.'),
 			_('It does not see the mobile network\'s side: how busy the tower is, what the network did, or the cause of a fault.'),
 			_('Tower and band changes are found by comparing one check with the one before.'),
@@ -670,19 +788,22 @@ function build(G, o) {
 	var statement = (o.notes || '').trim()
 		? '<h2>' + esc(_('Subscriber\'s statement')) + '</h2><p class="note">' + esc(_('In the subscriber\'s own words.')) + '</p><div class="statement">' + esc(o.notes.trim()) + '</div>' : '';
 
-	var title = gw ? _('5G home internet line health report') : _('Cable line health report');
+	var title = by(_('Cable line health report'), _('5G home internet line health report'), _('Internet line health report'));
 	var body = '<h1>' + esc(title) + '</h1>' +
-		'<p class="sub">' + esc((gw ? _('%s to %s · measured at the customer\'s 5G gateway · made %s') : _('%s to %s · measured at the customer\'s cable modem · made %s')).format(mh.fmtTime(G.since), mh.fmtTime(G.until), mh.fmtTime(o.generated || G.until))) + '</p>' +
+		'<p class="sub">' + esc(by(_('%s to %s · measured at the customer\'s cable modem · made %s'), _('%s to %s · measured at the customer\'s 5G gateway · made %s'),
+			_('%s to %s · measured at the customer\'s AT&T gateway · made %s')).format(mh.fmtTime(G.since), mh.fmtTime(G.until), mh.fmtTime(o.generated || G.until))) + '</p>' +
 		'<h2>' + esc(_('1. Findings')) + '</h2>' + summary +
-		'<h2>' + esc(gw ? _('2. Gateway and line') : _('2. Modem and line')) + '</h2>' + line +
+		'<h2>' + esc(gw || att ? _('2. Gateway and line') : _('2. Modem and line')) + '</h2>' + line +
 		'<h2>' + esc(_('3. Outages and events')) + '</h2>' +
 		'<h3>' + esc(_('Outages')) + '</h3>' + outageTable + restartsHtml +
 		'<h3>' + esc(_('Day by day')) + '</h3>' + (dayList.length ? dayTable : '<p>' + esc(_('No checks in this period.')) + '</p>') +
-		'<p class="note">' + esc(gw ? _('Tower changes and lost 4G/5G connections are found by comparing each check with the one before; restarts are seen from the gateway\'s uptime; outages from the pings.')
-			: _('Losses of sync, time-outs (other: T2, T6 and lost MDD) and re-registrations are from the modem\'s own log; restarts are seen from the modem\'s uptime; outages from the pings.')) + '</p>' +
+		'<p class="note">' + esc(by(_('Losses of sync, time-outs (other: T2, T6 and lost MDD) and re-registrations are from the modem\'s own log; restarts are seen from the modem\'s uptime; outages from the pings.'),
+			_('Tower changes and lost 4G/5G connections are found by comparing each check with the one before; restarts are seen from the gateway\'s uptime; outages from the pings.'),
+			_('Lost connections or WAN links and link speed changes are found by comparing each check with the one before (a lost connection and a lost link at the same check count once); the checks with the connection or link down are those that found it so; restarts are seen from the gateway\'s uptime; outages from the pings.'))) + '</p>' +
 		timesHtml + failedHtml +
-		'<h2>' + esc(_('4. Signal')) + '</h2>' + measuredHtml +
-		'<h3>' + esc(gw ? _('The 4G and 5G radios') : _('Channels with values outside the good range')) + '</h3>' + worstHtml + charts +
+		(att ? '<h2>' + esc(_('4. WAN link')) + '</h2>' + wanHtml + charts
+			: '<h2>' + esc(_('4. Signal')) + '</h2>' + measuredHtml +
+			'<h3>' + esc(gw ? _('The 4G and 5G radios') : _('Channels with values outside the good range')) + '</h3>' + worstHtml + charts) +
 		(ST ? '<h2>' + esc(_('5. Speed tests and line problems')) + '</h2>' + speedHtml : '') +
 		'<h2>' + esc(ST ? _('6. How this was measured') : _('5. How this was measured')) + '</h2>' + how + statement +
 		'<footer>' + esc(_('This report states measurements taken by the customer\'s own equipment. It is not legal advice. Made by Modem Health%s (github.com/chaffed/luci-app-modemhealth).').format(o.version ? ' ' + o.version : '')) + '</footer>';

@@ -11,8 +11,8 @@
 #                            stored readings, channels, events and line-up
 #                            between two times (epoch seconds), as JSON; with
 #                            ISPy's speed tests of that time, if it has any
-#   modemhealth test         try logging in with MH_HOST, MH_USER and
-#                            MH_PASSWORD (environment; empty = saved), as JSON
+#   modemhealth test         try logging in with MH_HOST, MH_USER, MH_PASSWORD
+#                            and MH_TYPE (environment; empty = saved), as JSON
 #   modemhealth set-password read a new modem password from stdin and save it
 #   modemhealth restart [TRIGGER [DETAIL]]
 #                            restart the modem (TRIGGER: manual, down or
@@ -1985,11 +1985,13 @@ do_test() { # $1=file from test-input (optional)
 			*) input= ;;
 		esac
 		[ -n "$input" ] || { echo '{"ok":false,"reason":"bad_input"}'; return 1; }
-		{ IFS= read -r MH_HOST; IFS= read -r MH_USER; IFS= read -r MH_PASSWORD; } < "$input"
+		{ IFS= read -r MH_HOST; IFS= read -r MH_USER; IFS= read -r MH_PASSWORD; IFS= read -r MH_TYPE; } < "$input"
 		rm -f "$input"
 	fi
 	HOST=${MH_HOST:-$HOST}; USERNAME=${MH_USER:-$USERNAME}
 	[ -n "$MH_PASSWORD" ] && PASSWORD=$MH_PASSWORD
+	# The type chosen on the page, before it is saved.
+	case $MH_TYPE in auto|surfboard|tmobile|att) MODEM_TYPE=$MH_TYPE ;; esac
 	BASE="https://$HOST"
 	RUN_DIR=$(mktemp -d /tmp/modemhealth-test.XXXXXX) || return 1
 	chmod 700 "$RUN_DIR"
