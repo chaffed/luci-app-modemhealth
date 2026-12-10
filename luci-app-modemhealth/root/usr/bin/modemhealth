@@ -389,7 +389,7 @@ gw_read() {
 	local p rc ports cached=""
 	[ -s "$RUN_DIR/gateway.port" ] && [ "$RUN_DIR/gateway.port" -nt /etc/config/$CONFIG ] && cached=$(cat "$RUN_DIR/gateway.port")
 	ports=$cached
-	for p in $(gw_ports); do [ "$p" = "$cached" ] || ports="$ports $p"; done
+	for p in $(gw_ports); do [ "$p" = "$cached" ] || [ "$p" = "$GW_SKIP" ] || ports="$ports $p"; done
 	FAIL_REASON=
 	for p in $ports; do
 		gw_get "$p"; rc=$?
@@ -614,10 +614,12 @@ detect_device() {
 	# Only what answered is remembered: a gateway that is down for a
 	# moment must not be taken for a SURFboard until the next restart.
 	# AT&T's pages first (one request where nothing is), then T-Mobile's API.
+	# A port that has just timed out is not waited for twice.
+	GW_SKIP=
 	if att_read; then
 		DEVICE=att
 		echo att > "$RUN_DIR/device"
-	elif gw_read; then
+	elif { case $HOST in *:*) ;; *) [ "$FAIL_REASON" = timeout ] && GW_SKIP=80 ;; esac; gw_read; }; then
 		DEVICE=tmobile
 		echo tmobile > "$RUN_DIR/device"
 	else
