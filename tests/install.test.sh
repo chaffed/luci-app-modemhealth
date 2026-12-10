@@ -28,12 +28,18 @@ mkdir -p /var/lock /var/run
 
 # ------------------------------------------------------------ clean install
 # The OpenWrt download server fails now and then (a feed list, or all of
-# them): retried until the dependencies can be found, at most five times.
-for i in 1 2 3 4 5; do
+# them): retried until the dependencies can be found, at most eight times;
+# from the 4th try the second OpenWrt server, from the 7th a mirror (opkg
+# still checks the signature of every list).
+for i in 1 2 3 4 5 6 7 8; do
+	case $i in
+		4) sed -i "s#https://downloads.openwrt.org#https://mirror-03.infra.openwrt.org#" /etc/opkg/distfeeds.conf ;;
+		7) sed -i "s#https://mirror-03.infra.openwrt.org#https://ftp.halifax.rwth-aachen.de/openwrt#" /etc/opkg/distfeeds.conf ;;
+	esac
 	opkg update >/dev/null 2>&1
 	opkg install "$this" >/tmp/install.log 2>&1 && break
-	[ $i = 5 ] && { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
-	sleep 15
+	[ $i = 8 ] && { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
+	sleep 30
 done
 check "opkg list-installed | grep -q \"^luci-app-modemhealth - ${VERSION}-r${RELEASE}\$\"" "clean install: ${VERSION}-r${RELEASE} installs with its dependencies"
 check "[ \"\$(modemhealth status | jsonfilter -e @.version)\" = \"$VERSION\" ]" "clean install: the program says it is $VERSION"

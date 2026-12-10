@@ -454,7 +454,7 @@ async function attTests() {
 	/* how it was measured */
 	has(/The customer's router reads the AT&T gateway's own status pages \(the ones that need no login\) every 5 minutes/, 'att method: reads the status pages, no login, every 5 minutes');
 	has(/Anything that came and went between two checks \(a short drop of the connection or the link\) is not seen\./, 'att method: what comes and goes between checks is not seen');
-	has(/event log needs the Device Access Code printed on the gateway, so it is not read\./, 'att method: the event log is not read');
+	has(/The gateway keeps no log of line events that can be read: its only log lists blocked network traffic\./, 'att method: says the gateway keeps no readable log of line events');
 	has(/counted as unknown and never as a fault of the line/, 'att method: doubt resolved in the provider\'s favour');
 
 	/* markup */

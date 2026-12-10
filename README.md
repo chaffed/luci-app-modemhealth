@@ -98,11 +98,14 @@ is outside the good range, more than two is a fault: Modem Health's own
 limit, and the report says so), and restarts. The counters are reported,
 not judged.
 
-**Not read:** the gateway's event log and system log need the Device Access
-Code printed on the gateway, so Modem Health does not read them yet
-([#55](https://github.com/chaffed/luci-app-modemhealth/issues/55)). Modem
-Health cannot restart an AT&T gateway, so automatic restarts don't apply to
-it.
+**No event log:** an AT&T gateway keeps no log of line events, even behind
+its Device Access Code: on a BGW620 the only log (Diagnostics → Logs) lists
+blocked network traffic, and the Syslog and Event Notifications pages are
+settings ([#55](https://github.com/chaffed/luci-app-modemhealth/issues/55)).
+So the connection and link changes are found by comparing each check with
+the one before; anything that came and went between two checks is not seen.
+Modem Health cannot restart an AT&T gateway, so automatic restarts don't
+apply to it.
 
 ### T-Mobile 5G gateways
 
@@ -461,14 +464,12 @@ share that.)
 
 ## Helping add an AT&T gateway
 
-To add another AT&T model, or the event log
-([#55](https://github.com/chaffed/luci-app-modemhealth/issues/55)),
-`tools/capture-att.py` saves the gateway's pages, on any computer behind the
+To add another AT&T model, `tools/capture-att.py` saves the gateway's pages, on any computer behind the
 router:
 
 ```sh
 python3 tools/capture-att.py            # the status pages that need no login
-python3 tools/capture-att.py --login    # also the event log and system log (asks for the Device Access Code)
+python3 tools/capture-att.py --login    # also the pages behind the Device Access Code (asks for it)
 ```
 
 It can only ask for those pages: never the ones that restart or reset the

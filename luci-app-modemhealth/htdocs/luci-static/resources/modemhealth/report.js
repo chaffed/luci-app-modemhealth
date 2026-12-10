@@ -764,7 +764,7 @@ function build(G, o) {
 		] : [])) +
 		'<h3>' + esc(_('What the router can and cannot see')) + '</h3>' + list(att ? [
 			_('It sees what the gateway\'s status pages show at each check. Anything that came and went between two checks (a short drop of the connection or the link) is not seen.'),
-			_('The gateway\'s own event log needs the Device Access Code printed on the gateway, so it is not read.'),
+			_('The gateway keeps no log of line events that can be read: its only log lists blocked network traffic. Connection and link changes are found by comparing each check with the one before.'),
 			_('It does not see AT&T\'s side of the line: the levels at AT&T\'s equipment, what the network did, or the cause of a fault.'),
 			_('Changes of the connection, the link, its speed and IPv6 are found by comparing one check with the one before.'),
 			ST ? _('It does not measure speed itself. The speed tests in section 5 were made by ISPy, a separate app on the same router, and are shown as ISPy recorded them.')

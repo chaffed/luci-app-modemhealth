@@ -548,7 +548,7 @@ return view.extend({
 				]).concat(D.readings.length ? charts(D) : []).concat([
 					E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ D.gateway || D.att ? _('Gateway events') : _('Modem events') ]),
 						E('p', { 'class': 'mh-note' }, [ D.att
-							? _('The gateway\'s own event log needs its access code and is not read; these are written by Modem Health when a check finds the connection, the link, its speed or IPv6 changed.')
+							? _('The gateway keeps no readable log of line events; these are written by Modem Health when a check finds the connection, the link, its speed or IPv6 changed.')
 							: D.gateway
 							? _('The gateway keeps no event log; these are written by Modem Health when a check finds another tower, another band or a radio gone.')
 							: _('From the modem\'s own log, kept by the router after the modem has forgotten them. Routine status reports are not shown.') ]),
