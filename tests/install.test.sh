@@ -25,7 +25,7 @@ this=/dist/luci-app-modemhealth_${VERSION}-r${RELEASE}_all.ipk
 newer=/dist/luci-app-modemhealth_${VERSION}-r$((RELEASE + 1))_all.ipk
 mode() { ls -l "$1" | cut -c1-10; }
 mkdir -p /var/lock /var/run
-opkg update >/dev/null 2>&1 || { echo "FAIL opkg update (no network?)"; exit 1; }
+for i in 1 2 3 4 5; do opkg update >/dev/null 2>&1 && break; sleep 15; done; opkg list >/dev/null 2>&1 && [ -n "$(opkg list | head -n 1)" ] || { echo "FAIL opkg update (no network?)"; exit 1; }
 
 # ------------------------------------------------------------ clean install
 opkg install "$this" >/tmp/install.log 2>&1 || { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
