@@ -32,6 +32,9 @@ jobs:
       - name: Test the T-Mobile gateway capture tool (safe requests, nothing identifying kept)
         run: python3 tests/capture_tmobile.test.py
 
+      - name: Test the AT&T gateway capture tool (safe requests, one login at most, nothing identifying kept)
+        run: python3 tests/capture_att.test.py
+
       - name: Check JavaScript syntax
         run: |
           for f in $(find luci-app-modemhealth/htdocs luci-app-modemhealth/root/usr/share/modemhealth -name '*.js'); do
