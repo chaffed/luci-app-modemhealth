@@ -25,10 +25,16 @@ this=/dist/luci-app-modemhealth_${VERSION}-r${RELEASE}_all.ipk
 newer=/dist/luci-app-modemhealth_${VERSION}-r$((RELEASE + 1))_all.ipk
 mode() { ls -l "$1" | cut -c1-10; }
 mkdir -p /var/lock /var/run
-for i in 1 2 3 4 5; do opkg update >/dev/null 2>&1 && break; [ -n "$(opkg list 2>/dev/null | head -n 1)" ] && break; sleep 15; done; [ -n "$(opkg list 2>/dev/null | head -n 1)" ] || { echo "FAIL opkg update (no network?)"; exit 1; }
 
 # ------------------------------------------------------------ clean install
-opkg install "$this" >/tmp/install.log 2>&1 || { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
+# The OpenWrt download server fails now and then (a feed list, or all of
+# them): retried until the dependencies can be found, at most five times.
+for i in 1 2 3 4 5; do
+	opkg update >/dev/null 2>&1
+	opkg install "$this" >/tmp/install.log 2>&1 && break
+	[ $i = 5 ] && { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
+	sleep 15
+done
 check "opkg list-installed | grep -q \"^luci-app-modemhealth - ${VERSION}-r${RELEASE}\$\"" "clean install: ${VERSION}-r${RELEASE} installs with its dependencies"
 check "[ \"\$(modemhealth status | jsonfilter -e @.version)\" = \"$VERSION\" ]" "clean install: the program says it is $VERSION"
 check "[ \"\$(mode /etc/config/modemhealth)\$(mode /etc/config/modemhealth_auth)\" = -rw--------rw------- ]" "clean install: settings and password file are readable by root only"
