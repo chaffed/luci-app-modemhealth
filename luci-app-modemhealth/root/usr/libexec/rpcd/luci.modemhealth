@@ -8,7 +8,7 @@
 
 case "$1" in
 	list)
-		echo '{"status":{},"data":{"since":0,"until":0},"check":{},"test":{"host":"str","username":"str","password":"str"},"set_password":{"password":"str"},"export":{},"clear":{},"restart":{}}'
+		echo '{"status":{},"data":{"since":0,"until":0},"check":{},"test":{"host":"str","username":"str","password":"str","modem_type":"str"},"set_password":{"password":"str"},"export":{},"clear":{},"restart":{}}'
 		;;
 	call)
 		case "$2" in
@@ -32,9 +32,10 @@ case "$1" in
 				json_get_var host host
 				json_get_var username username
 				json_get_var password password
+				json_get_var modem_type modem_type
 				# Through the environment, not the command line, which any
 				# process on the router can read.
-				MH_HOST="$host" MH_USER="$username" MH_PASSWORD="$password" /usr/bin/modemhealth test
+				MH_HOST="$host" MH_USER="$username" MH_PASSWORD="$password" MH_TYPE="$modem_type" /usr/bin/modemhealth test
 				;;
 			export)
 				/usr/bin/modemhealth export

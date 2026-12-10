@@ -122,6 +122,8 @@ def main():
         steps.append("cat /var/run/modemhealth/device > /out/auto_not_att/device 2>/dev/null")
         # 10. Test connection with the typed address.
         scenario("test", config("192.168.100.1", "DATA"), ctl("reset"), command="MH_HOST=%s modemhealth test" % host)
+        # 11. Test connection with the type chosen on the page, before it is saved.
+        scenario("test_type", config(host, "DATA", "surfboard"), ":", command="MH_TYPE=att modemhealth test")
         steps.append("curl -s http://att:%d/_control/log > /out/fake_log.json" % PORT)
 
         script = ["set -u", "cp -R /pkg/. /", "mkdir -p /www && cp -R /htdocs/. /www/", "chmod 755 /usr/bin/modemhealth",
@@ -211,6 +213,12 @@ def main():
             t = {}
         check(t == {"ok": True, "type": "att", "model": "BGW620-700", "firmware": "5.33.5", "connection": "Up", "line": "Up",
                     "speed": 1000, "duplex": "full"}, "test connection: names the gateway and its link (%s)" % t)
+
+        try:
+            t = json.loads(o("test_type"))
+        except ValueError:
+            t = {}
+        check(t.get("ok") is True and t.get("type") == "att", "test connection: the type chosen on the page wins over the saved one (%s)" % t)
 
         log = json.load(open(os.path.join(out, "fake_log.json"))) if os.path.exists(os.path.join(out, "fake_log.json")) else {}
         # The log was reset before the last scenario; read the whole run's from the fake too.

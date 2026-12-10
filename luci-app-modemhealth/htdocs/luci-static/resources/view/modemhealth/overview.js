@@ -107,6 +107,38 @@ function radioTable(verdicts) {
 	}))));
 }
 
+/* An AT&T gateway's WAN link at its latest reading (wan: its WAN row),
+ * and its counters since the previous check. Only up or down is judged. */
+function wanTable(reading, wan) {
+	if (!wan) return E('p', {}, [ _('The WAN link was not read at the last check.') ]);
+	var up = function(v) { return v && !/^up$/i.test(v) ? { level: 'bad', limit: null } : null; };
+	var row = function(label, td) { return E('tr', { 'class': 'tr' }, [ E('th', { 'class': 'th', 'style': 'text-align:left;font-weight:normal' }, [ label ]), td ]); };
+	var counter = function(k) { return wan[k] === '' || wan[k] == null ? '–' : mh.fmtInt(wan[k]); };
+	return E('div', { 'class': 'mh-tablewrap' }, E('table', { 'class': 'table', 'id': 'mh-wan' }, [
+		row(_('Broadband connection'), wanCell(reading.connectivity || '–', up(reading.connectivity))),
+		row(_('WAN link'), wanCell(wan.line || '–', up(wan.line))),
+		row(_('Connection source'), E('td', { 'class': 'td' }, [ wan.source || '–' ])),
+		row(_('Link speed'), E('td', { 'class': 'td' }, [ wan.speed_mbps ? _('%s Mbit/s, %s duplex').format(wan.speed_mbps, wan.duplex || '?') : '–' ])),
+		row(_('IPv6'), E('td', { 'class': 'td' }, [ wan.ipv6 || '–' ])),
+		row(_('Packets received / sent'), E('td', { 'class': 'td' }, [ '%s / %s'.format(counter('rx_packets'), counter('tx_packets')) ])),
+		row(_('Drops received / sent'), E('td', { 'class': 'td' }, [ '%s / %s'.format(counter('rx_drops'), counter('tx_drops')) ])),
+		row(_('Errors received / sent'), E('td', { 'class': 'td' }, [ '%s / %s'.format(counter('rx_errors'), counter('tx_errors')) ])),
+		row(_('Collisions'), E('td', { 'class': 'td' }, [ counter('collisions') ]))
+	]));
+}
+
+function wanCell(text, bad) {
+	return E('td', { 'class': 'td' + (bad ? ' mh-cell-bad' : '') }, [ text ]);
+}
+
+/* Points over time from each AT&T reading's WAN row. */
+function wanSeries(D, pick) {
+	return D.readings.map(function(r) {
+		var w = (D.wanAt || {})[r.ts];
+		return [ +r.ts, w ? pick(w) : null ];
+	});
+}
+
 /* Points over time from each reading's radios of one kind (lte, nr). */
 function radioSeries(D, tech, key) {
 	return D.readings.map(function(r) {
@@ -138,13 +170,13 @@ function charts(D) {
 	var gap = Math.max(D.interval * 60 * 3, 900);
 	var spans = D.outages.map(function(o) {
 		return { from: o.start - 60, to: (o.end || o.start) + 60, color: mh.C.bad,
-			label: _('Outage, %s: %s').format(mh.fmtTime(o.start), o.kind === 'line_down' ? _('line down') : _('modem unreachable')) };
+			label: _('Outage, %s: %s').format(mh.fmtTime(o.start), o.kind === 'line_down' ? _('line down') : (D.att ? _('gateway unreachable') : _('modem unreachable'))) };
 	});
 	var marks = D.events.filter(function(e) { return H.DISRUPTIVE[e.kind]; }).map(function(e) {
 		return { ts: e.ts, color: mh.C.bad, label: '%s · %s'.format(mh.fmtTime(e.ts), e.message) };
 	});
 	D.reboots.forEach(function(r) {
-		marks.push({ ts: +r.boot_ts || +r.ts, color: '#8e44ad', label: (D.gateway ? _('Gateway restarted') : _('Modem restarted')) + (r.byModemHealth ? _(' by Modem Health') : '') });
+		marks.push({ ts: +r.boot_ts || +r.ts, color: '#8e44ad', label: (D.gateway || D.att ? _('Gateway restarted') : _('Modem restarted')) + (r.byModemHealth ? _(' by Modem Health') : '') });
 	});
 	var scqam = function(c) { return /OFDM/.test(c.modulation || '') ? null : H.num(c.power_dbmv); };
 	var snr = function(c) { return /OFDM/.test(c.modulation || '') ? null : H.num(c.snr_db); };
@@ -176,6 +208,24 @@ function charts(D) {
 		out.push(E('p', { 'class': 'mh-note' }, [ _('Red ticks at the top of each chart mark tower changes and lost radios; purple ticks mark gateway restarts. Hover for details.') ]));
 		return out;
 	}
+	if (D.att) {
+		/* The gateway reports no signal levels: the link, and its counters. */
+		out.push(block(_('WAN link speed'), _('The speed the gateway\'s WAN port reports at each check, in Mbit/s; a gap is a check with the link down or not read. Not judged: a drop in speed is marked as an event.'),
+			mh.lineChart(Object.assign({ title: _('WAN link speed'), zero: true, series: [
+				{ name: _('link speed'), color: mh.C.series[0], points: wanSeries(D, function(w) { return /^up$/i.test(w.line || '') ? H.num(w.speed_mbps) : null; }) } ] }, common)),
+			mh.legend([ { name: _('link speed'), color: mh.C.series[0] }, { name: _('outage'), color: mh.C.bad, faint: true } ])));
+		out.push(block(_('Errors and drops per check'), _('Packets the gateway\'s WAN port received with errors or dropped, since the previous check. Reported, not judged: no published standard says how many are too many.'),
+			mh.lineChart(Object.assign({ title: _('Errors and drops per check'), zero: true, series: [
+				{ name: _('receive errors'), color: mh.C.bad, points: wanSeries(D, function(w) { return H.num(w.rx_errors); }), bars: true },
+				{ name: _('dropped (received and sent)'), color: mh.C.series[2], points: wanSeries(D, function(w) {
+					var a = H.num(w.rx_drops), b = H.num(w.tx_drops);
+					return a == null && b == null ? null : (a || 0) + (b || 0);
+				}), bars: true } ] }, common)),
+			mh.legend([ { name: _('receive errors'), color: mh.C.bad }, { name: _('dropped (received and sent)'), color: mh.C.series[2] } ])));
+		speedBlock(D, out, from, to, common, marks);
+		out.push(E('p', { 'class': 'mh-note' }, [ _('Red ticks at the top of each chart mark the connection or link going down and speed changes; purple ticks mark gateway restarts. Hover for details.') ]));
+		return out;
+	}
 	out.push(block(_('Downstream power'), _('Lowest and highest SC-QAM channel at each check. Shaded: good (green) and acceptable (amber) range.'),
 		mh.lineChart(Object.assign({ title: _('Downstream power'), fitBands: false, bands: bandsFor(D.limits.ds_power), series: [
 			{ name: _('lowest'), color: mh.C.series[0], points: seriesBy(D, 'ds', scqam, min) },
@@ -198,7 +248,13 @@ function charts(D) {
 		mh.lineChart(Object.assign({ title: _('Errors per check'), zero: true, series: [
 			{ name: _('uncorrectable'), color: mh.C.bad, points: seriesBy(D, 'ds', unc, sum), bars: true } ] }, common)),
 		mh.legend([ { name: _('uncorrectable'), color: mh.C.bad } ])));
-	/* ISPy's speed tests, when it has any, on the same time axis. */
+	speedBlock(D, out, from, to, common, marks);
+	out.push(E('p', { 'class': 'mh-note' }, [ _('Red ticks at the top of each chart mark losses of sync and time-outs; purple ticks mark modem restarts. Hover for details.') ]));
+	return out;
+}
+
+/* ISPy's speed tests, when it has any, on the same time axis. */
+function speedBlock(D, out, from, to, common, marks) {
 	var ST = D.speedTests;
 	if (ST) {
 		var sc = mh.speedChart(ST, { from: from, to: to });
@@ -211,27 +267,28 @@ function charts(D) {
 			mh.legend(sc.legend),
 			mh.lineChart(Object.assign({ title: _('Speed tests (ISPy)') }, common, sc.chart, { marks: marks.concat(sc.chart.marks) })),
 			E('ul', {}, mh.speedSentences(ST).map(function(t) { return E('li', {}, [ t ]); })),
-			E('p', { 'class': 'mh-note' }, [ _('A line problem here is an outage, a loss of sync or time-out in the modem\'s log, or a signal value out of spec. The Report page has the full count.') +
+			E('p', { 'class': 'mh-note' }, [ (D.att
+				? _('A line problem here is an outage, the gateway reporting its connection or link down, or a change of link speed. The Report page has the full count.')
+				: _('A line problem here is an outage, a loss of sync or time-out in the modem\'s log, or a signal value out of spec. The Report page has the full count.')) +
 				(sc.before ? ' ' + _('%s from before the first check of the modem are counted but not drawn.').format(mh.nOf(sc.before, _('test'), _('tests'))) : '') ])
 		]));
 	}
-	out.push(E('p', { 'class': 'mh-note' }, [ _('Red ticks at the top of each chart mark losses of sync and time-outs; purple ticks mark modem restarts. Hover for details.') ]));
-	return out;
 }
 
 function eventsTable(D) {
 	var evs = D.events.filter(function(e) { return e.kind !== 'status_report'; }).slice(-60).reverse();
-	if (!evs.length) return E('p', {}, [ D.gateway ? _('No tower or band changes in this period.') : _('No modem events in this period.') ]);
+	if (!evs.length) return E('p', {}, [ D.att ? _('No connection, link or IPv6 changes in this period.') : D.gateway ? _('No tower or band changes in this period.') : _('No modem events in this period.') ]);
 	var KIND = {
 		t4: _('T4 time-out'), t3: _('T3 time-out'), t2: _('T2 time-out'), t6: _('T6 time-out'), sync_loss: _('Loss of sync'),
 		mdd_loss: _('Lost MDD'), registration: _('Registration'), ranging: _('Ranging'), reboot: _('Restart'), config: _('Configuration'),
-		cell_change: _('Tower change'), band_change: _('Band change'), radio_lost: _('Radio lost'), mh_restart: _('Restart by Modem Health'), other: ''
+		cell_change: _('Tower change'), band_change: _('Band change'), radio_lost: _('Radio lost'), mh_restart: _('Restart by Modem Health'),
+		wan_down: _('Connection lost'), link_down: _('Link lost'), wan_up: _('Back up'), link_speed: _('Speed change'), ipv6: _('IPv6'), other: ''
 	};
 	return E('div', { 'class': 'mh-tablewrap' }, E('table', { 'class': 'table mh-events' }, [
 		E('tr', { 'class': 'tr table-titles' }, [ _('Time'), _('Level'), _('What'), _('Message') ].map(function(h) { return E('th', { 'class': 'th' }, [ h ]); }))
 	].concat(evs.map(function(e) {
 		return E('tr', { 'class': 'tr mh-ev-' + (e.level || '').replace(/[^A-Za-z]/g, '') }, [
-			E('td', { 'class': 'td', 'title': _('Modem clock: %s').format(e.modem_time) }, [ mh.fmtTime(e.ts) ]),
+			E('td', { 'class': 'td', 'title': (D.att ? _('Gateway clock: %s') : _('Modem clock: %s')).format(e.modem_time) }, [ mh.fmtTime(e.ts) ]),
 			E('td', { 'class': 'td' }, [ e.level ]),
 			E('td', { 'class': 'td' }, [ KIND[e.kind] || '' ]),
 			E('td', { 'class': 'td' }, [ e.message ])
@@ -266,8 +323,14 @@ function listOrNone(items, none) {
 	return items.length ? E('ul', {}, items.map(function(t) { return E('li', {}, [ t ]); })) : E('p', {}, [ none ]);
 }
 
-function explanations(gateway) {
-	var items = gateway ? [
+function explanations(gateway, att) {
+	var items = att ? [
+		[ _('Broadband connection'), _('Whether the gateway has its internet connection from AT&T. "Down" while the gateway still answers means the line, not the router, has the problem.') ],
+		[ _('WAN link'), _('The gateway\'s port that the line comes in on (for fiber, from the optical terminal). Its speed should stay the same; a drop to 100 Mbit/s or a link going down points to the terminal, its cable or the line.') ],
+		[ _('Errors, drops and collisions'), _('Packets the WAN port received damaged, or dropped, since the previous check. Reported, not judged: no published standard says how many are too many.') ],
+		[ _('No signal levels'), _('An AT&T gateway\'s status pages report no optical or signal levels, so none are shown or judged. What is judged: outages, the connection and link going down, and gateway restarts.') ],
+		[ _('Outage'), _('No answer from the internet at a check. "Line down" means the gateway still answered; "gateway unreachable" means it did not either.') ]
+	] : gateway ? [
 		[ _('RSRP'), _('How strong the tower\'s signal is at the gateway, in dBm. Closer to zero is stronger: -80 is excellent, below -100 is weak.') ],
 		[ _('SINR'), _('How far the signal stands above interference and noise, in dB. Higher is better; at 0 dB or below the gateway can barely hold the connection.') ],
 		[ _('RSRQ'), _('Signal quality: how much of what the gateway receives is its own signal rather than other traffic on the tower. Closer to zero is better.') ],
@@ -379,15 +442,16 @@ return view.extend({
 		var self = this;
 		var last = D.readings[D.readings.length - 1];
 		var lastV = last ? last.verdict : null;
+		var att = D.att || st.modem_type === 'att' || (st.modem || {}).type === 'att';
 		var gw = D.gateway || st.modem_type === 'tmobile' || (st.modem || {}).type === 'tmobile';
-		var setup = !st.password_set && !gw ? E('div', { 'class': 'alert-message warning' }, [
+		var setup = !st.password_set && !gw && !att ? E('div', { 'class': 'alert-message warning' }, [
 			_('Modem Health needs your modem\'s password before it can read the modem. '),
 			E('a', { 'href': L.url('admin/services/modemhealth/settings') }, [ _('Open Settings') ])
 		]) : '';
 		var sched = st.enabled
 			? (st.next_check ? _('Next check at %s.').format(mh.fmtTime(st.next_check).split(' ')[1]) : (st.synced === false ? _('Waiting for the router\'s clock to be set.') : ''))
 			: _('Scheduled checks are off.');
-		var gwNow = D.gateway || st.modem_type === 'tmobile' || (st.modem || {}).type === 'tmobile';
+		var gwNow = D.gateway || att || st.modem_type === 'tmobile' || (st.modem || {}).type === 'tmobile';
 		var periodReasons = D.period.reasons.slice(0, 6).map(function(r) { return mh.reasonText(r, D.period.hours, gwNow); });
 		var lastReasons = lastV ? mh.groupReasons(lastV.reasons).slice(0, 6).map(function(g) { return mh.groupedText(g); }) : [];
 		var modem = st.modem || {};
@@ -398,7 +462,7 @@ return view.extend({
 					E('h3', {}, [ _('Now') ]),
 					lastV ? badge(lastV.level === 'unknown' ? 'unknown' : lastV.level) : badge('unknown'),
 					E('p', {}, [ last ? _('Last check: %s.').format(mh.fmtTime(+last.ts)) : _('No checks yet.'), ' ', sched ]),
-					listOrNone(lastReasons, lastV && lastV.level === 'healthy' ? (gw ? _('Every radio within the good range.') : _('All channels within spec.')) : ''),
+					listOrNone(lastReasons, lastV && lastV.level === 'healthy' ? (att ? _('Broadband connection and WAN link up.') : gw ? _('Every radio within the good range.') : _('All channels within spec.')) : ''),
 					E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(this, function() {
 						/* The call answers with the status after the check. */
 						return mh.callCheck().then(redraw);
@@ -411,10 +475,10 @@ return view.extend({
 					listOrNone(periodReasons, D.period.level === 'healthy' ? _('No problems found in this period.') : '')
 				]),
 				E('div', {}, [
-					E('h3', {}, [ gw ? _('Gateway') : _('Modem') ]),
-					E('p', {}, [ [ modem.model, gw ? _('T-Mobile 5G gateway') : modem.docsis ].filter(Boolean).join(' · ') || _('Not read yet.') ]),
+					E('h3', {}, [ gw || att ? _('Gateway') : _('Modem') ]),
+					E('p', {}, [ [ modem.model, att ? _('AT&T gateway') : gw ? _('T-Mobile 5G gateway') : modem.docsis, att ? modem.network : null ].filter(Boolean).join(' · ') || _('Not read yet.') ]),
 					E('p', { 'class': 'mh-note' }, [ modem.firmware ? _('Firmware %s').format(modem.firmware) : '', E('br'), modem.mac ? _('MAC %s').format(modem.mac) : '' ]),
-					restartBox(st, gw, redraw)
+					att ? E('p', { 'class': 'mh-note' }, [ _('Modem Health cannot restart this gateway.') ]) : restartBox(st, gw, redraw)
 				])
 			]),
 			heldBox(st)
@@ -429,7 +493,7 @@ return view.extend({
 			return self.loadPeriod(st).then(function(D) {
 				var latest = D.readings.filter(function(r) { return r.result === 'ok'; }).pop();
 				var lv = latest ? latest.verdict : { channels: [], radios: [] };
-				var unreachable = D.gateway ? _('gateway unreachable') : _('modem unreachable');
+				var unreachable = D.gateway || D.att ? _('gateway unreachable') : _('modem unreachable');
 				var picker = E('select', { 'class': 'cbi-input-select', 'change': function(ev) { self.days = +ev.target.value; draw(); } },
 					PERIODS.map(function(p) { return E('option', { 'value': p[0], 'selected': p[0] === self.days ? '' : null }, [ p[1] ]); }));
 				var outageItems = D.outages.map(function(o) {
@@ -438,7 +502,7 @@ return view.extend({
 						+ (o.byModemHealth ? ' ' + _('After a restart by Modem Health; not held against the line.') : '');
 				});
 				var restartItems = D.reboots.map(function(r) {
-					return (D.gateway ? _('Gateway restarted at %s.') : _('Modem restarted at %s.')).format(mh.fmtTime(+r.boot_ts || +r.ts))
+					return (D.gateway || D.att ? _('Gateway restarted at %s.') : _('Modem restarted at %s.')).format(mh.fmtTime(+r.boot_ts || +r.ts))
 						+ (r.byModemHealth ? ' ' + _('Restarted by Modem Health.') : '');
 				})
 					.concat(D.restarts.filter(function(x) { return x.result !== 'ok'; }).map(function(x) {
@@ -450,7 +514,7 @@ return view.extend({
 					E('h2', {}, [ _('Modem Health') ]),
 					E('p', {}, [ _('Period: '), picker, ' ',
 						E('span', { 'class': 'mh-note' }, [ _('Download as CSV:') ]), ' ' ].concat([
-						[ 'readings', _('Checks') ], D.gateway ? [ 'radios', _('Radios') ] : [ 'channels', _('Channels') ], [ 'events', _('Events') ]
+						[ 'readings', _('Checks') ], D.att ? [ 'wan', _('WAN link') ] : D.gateway ? [ 'radios', _('Radios') ] : [ 'channels', _('Channels') ], [ 'events', _('Events') ]
 					].map(function(k) {
 						return E('button', { 'class': 'cbi-button', 'style': 'margin-left:.3em', 'click': function() { self.download(D, k[0]); } }, [ k[1] ]);
 					}))),
@@ -462,7 +526,13 @@ return view.extend({
 					]) : '',
 					E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Outages') ]), listOrNone(outageItems, _('No outages in this period.')) ]),
 					E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Restarts and re-registrations') ]), listOrNone(restartItems, _('None in this period.')) ]),
-				].concat(D.gateway ? [
+				].concat(D.att ? [
+					E('div', { 'class': 'cbi-section', 'id': 'mh-wan-section' }, [
+						E('h3', {}, [ _('WAN link') ]),
+						E('p', { 'class': 'mh-note' }, [ latest ? _('At %s. Packets, drops and errors: since the previous check. The gateway reports no signal levels; only whether the connection and the link were up is judged.').format(mh.fmtTime(+latest.ts)) : '' ]),
+						latest ? wanTable(latest, (D.wanAt || {})[latest.ts]) : E('p', {}, [ _('Not read yet.') ])
+					])
+				] : D.gateway ? [
 					E('div', { 'class': 'cbi-section', 'id': 'mh-radios' }, [
 						E('h3', {}, [ _('4G and 5G radios') ]),
 						E('p', { 'class': 'mh-note' }, [ latest ? _('At %s. Hover a value for its limit. Bars and RSSI are shown as the gateway reports them, not judged.').format(mh.fmtTime(+latest.ts)) : '' ]),
@@ -476,12 +546,14 @@ return view.extend({
 					]),
 					E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Upstream channels') ]), channelTable(lv.channels, 'us') ])
 				]).concat(D.readings.length ? charts(D) : []).concat([
-					E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ D.gateway ? _('Gateway events') : _('Modem events') ]),
-						E('p', { 'class': 'mh-note' }, [ D.gateway
+					E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ D.gateway || D.att ? _('Gateway events') : _('Modem events') ]),
+						E('p', { 'class': 'mh-note' }, [ D.att
+							? _('The gateway\'s own event log needs its access code and is not read; these are written by Modem Health when a check finds the connection, the link, its speed or IPv6 changed.')
+							: D.gateway
 							? _('The gateway keeps no event log; these are written by Modem Health when a check finds another tower, another band or a radio gone.')
 							: _('From the modem\'s own log, kept by the router after the modem has forgotten them. Routine status reports are not shown.') ]),
 						eventsTable(D) ]),
-					explanations(D.gateway)
+					explanations(D.gateway, D.att)
 				]);
 				root.replaceChildren.apply(root, body);
 			}).catch(function(err) {

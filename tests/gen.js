@@ -281,6 +281,69 @@ exports.makeGateway = function(now, days, opts) {
 	return { files: files, counts: counts, times: T, first: stamps[0], last: stamps[stamps.length - 1] };
 };
 
+exports.WAN = 'ts,source,line,speed_mbps,duplex,ipv6,rx_packets,tx_packets,rx_drops,tx_drops,rx_errors,tx_errors,collisions';
+
+/* An AT&T gateway's history (BGW620-700, #54), in the layout the backend
+ * stores for one (readings/, wan/, events/ and modem.txt). The connection
+ * and the WAN link down for a spell (the gateway still answering), the
+ * link back at 100 Mbit/s for two hours, IPv6 lost for an hour, a gateway
+ * restart and a check that got no answer; a few receive errors and
+ * transmit drops. Invented values.
+ * makeAtt(now, days, opts) -> { files, counts, times, first, last }
+ * opts.hostile puts markup in the model name and the duplex. */
+exports.makeAtt = function(now, days, opts) {
+	opts = opts || {};
+	var step = (opts.interval || 5) * 60, seed = 11;
+	var rnd = function() { return (seed = (seed * 16807) % 2147483647) / 2147483647; };
+	var model = opts.hostile ? exports.HOSTILE[2] : 'BGW620-700', firmware = '5.33.5';
+	var start = now - days * 86400 + 240, last = now - 200;
+	var T = {
+		down: [ now - 30 * 3600, now - 30 * 3600 + 4 * step + 60 ],
+		slow: [ now - 30 * 3600 + 4 * step + 60, now - 28 * 3600 ],
+		ipv6: [ now - 26 * 3600, now - 25 * 3600 ],
+		restart: now - 20 * 3600,
+		failed: now - 8 * 3600
+	};
+	var files = {}, counts = { readings: 0, failed: 0, restarts: 0, events: 0, down: 0, rx_errors: 0, tx_drops: 0 };
+	var add = function(name, header, line) { files[name] = (files[name] || header + '\n') + line + '\n'; };
+	var boot = start - 6 * 86400, prev = null, restarted = false, stamps = [];
+	/* The gateway's clock as the backend stores it: "YYYY-MM-DD HH:MM:SS". */
+	var gwTime = function(ts) { var d = new Date(ts * 1000); return day(ts) + ' ' + [ d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds() ].map(pad).join(':'); };
+	var ev = function(ts, level, msg) { add('events/' + day(ts) + '.csv', exports.EVENTS, [ ts, gwTime(ts), 0, level, msg ].join(',')); counts.events++; };
+	for (var t = start; t <= last; t += step) {
+		var ts = t + Math.floor(rnd() * 20), r = 'readings/' + day(ts) + '.csv', w = 'wan/' + day(ts) + '.csv';
+		counts.readings++;
+		stamps.push(ts);
+		if (Math.abs(ts - T.failed) < step / 2) {
+			add(r, exports.READINGS, [ ts, 'failed', 'timeout', '', '', '', '', '', '', '', '', '', '', '', '', 0, 1.1, 0, 9.8 ].join(','));
+			counts.failed++;
+			continue;
+		}
+		var reboot = 0, bootTs = '';
+		if (!restarted && ts >= T.restart) { restarted = true; boot = ts - 60; reboot = 1; bootTs = boot; counts.restarts++; }
+		var down = ts >= T.down[0] && ts < T.down[1], slow = ts >= T.slow[0] && ts < T.slow[1], v6 = !(ts >= T.ipv6[0] && ts < T.ipv6[1]);
+		var cur = { conn: down ? 'Down' : 'Up', line: down ? 'Down' : 'Up', speed: slow ? 100 : 1000, duplex: opts.hostile && ts > now - 7200 ? exports.HOSTILE[1] : 'full', ipv6: v6 ? 'Available' : 'Unavailable' };
+		if (down) counts.down++;
+		var rxe = !down && rnd() < 0.02 ? 1 + Math.floor(rnd() * 3) : 0, txd = !down && rnd() < 0.1 ? Math.floor(rnd() * 40) : 0;
+		var c = prev == null ? [ '', '', '', '', '', '', '' ] : reboot ? [ 900, 700, 0, txd, rxe, 0, 0 ]
+			: down ? [ 0, 3, 0, 0, 0, 0, 0 ] : [ Math.floor(80000 + rnd() * 50000), Math.floor(60000 + rnd() * 40000), 0, txd, rxe, 0, 0 ];
+		if (prev != null) { counts.rx_errors += c[4]; counts.tx_drops += c[3]; }
+		add(w, exports.WAN, [ ts, 'ETHERNET', cur.line, cur.speed, cur.duplex, cur.ipv6 ].concat(c).join(','));
+		if (prev) {
+			if (prev.conn !== cur.conn) ev(ts, cur.conn === 'Up' ? 'Notice' : 'Critical', cur.conn === 'Up' ? 'Broadband connection up again (was Down)' : 'Broadband connection Down (was Up)');
+			if (prev.line !== cur.line) ev(ts, cur.line === 'Up' ? 'Notice' : 'Critical', cur.line === 'Up' ? 'WAN link up again (was Down)' : 'WAN link Down (was Up)');
+			if (prev.line === 'Up' && cur.line === 'Up' && prev.speed !== cur.speed)
+				ev(ts, 'Warning', 'WAN link speed changed: ' + prev.speed + ' Mbps full to ' + cur.speed + ' Mbps full');
+			if (prev.ipv6 !== cur.ipv6) ev(ts, 'Notice', 'IPv6 ' + prev.ipv6 + ' to ' + cur.ipv6);
+		}
+		prev = cur;
+		add(r, exports.READINGS, [ ts, 'ok', '', model, firmware, ts - boot, cur.conn, '', '', gwTime(ts), '', '', reboot, bootTs, 0,
+			0, (0.4 + rnd() * 0.3).toFixed(3), down ? 100 : 0, down ? '' : (9 + rnd() * 4).toFixed(3) ].join(','));
+	}
+	files['modem.txt'] = [ 'type=att', 'model=' + model, 'firmware=' + firmware, 'mac=00:00:5E:00:53:01', 'maker=COMMSCOPE', 'network=Lightspeed', 'source=ETHERNET' ].join('\n') + '\n';
+	return { files: files, counts: counts, times: T, first: stamps[0], last: stamps[stamps.length - 1] };
+};
+
 exports.write = function(dir, made) {
 	Object.keys(made.files).forEach(function(name) {
 		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });

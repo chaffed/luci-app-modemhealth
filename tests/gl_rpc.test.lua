@@ -264,14 +264,21 @@ ok("test returns what the backend found", r.ok == true and r.model == "S34" and 
 ok("test asks the backend for a file, then gives it that file's name",
     table.concat(spawned[1], " ") == "/usr/bin/modemhealth test-input"
     and table.concat(spawned[2], " ") == "/usr/bin/modemhealth test /var/run/modemhealth/test-input.aBc123", all_args())
-ok("test writes address, user name and password into that file, one per line",
+ok("test writes address, user name, password and (empty) type into that file, one per line",
     #files == 1 and files[1].name == "/var/run/modemhealth/test-input.aBc123" and files[1].mode == "w"
-    and files[1].text == "192.168.100.1\nadmin\n" .. PASSWORD .. "\n" and files[1].closed == true, files[1] and files[1].text)
+    and files[1].text == "192.168.100.1\nadmin\n" .. PASSWORD .. "\n\n" and files[1].closed == true, files[1] and files[1].text)
 ok("test never puts the password on a command line", not all_args():find("Pa ss", 1, true))
 
 spawned, files = {}, {}
 M.test({})
-ok("test with nothing typed leaves all three lines empty (the saved settings are used)", files[1].text == "\n\n\n")
+ok("test with nothing typed leaves all four lines empty (the saved settings are used)", files[1].text == "\n\n\n\n")
+
+spawned, files = {}, {}
+M.test({ host = "192.168.1.254", modem_type = "att" })
+ok("test passes the type chosen on the page", files[1] and files[1].text == "192.168.1.254\n\n\natt\n", files[1] and files[1].text)
+spawned, files = {}, {}
+r = M.test({ modem_type = "att; reboot" })
+ok("test refuses a type that is not one of the four", r.ok == false and r.field == "modem_type" and #files == 0)
 
 for _, t in ipairs({
     { "an address with a space", { host = "a b" }, "host" },
@@ -309,7 +316,7 @@ for _ in pairs(M.FIELDS) do n = n + 1 end
 ok("every LuCI setting is known, and nothing else (" .. #luci .. ")", #missing == 0 and n == #luci, table.concat(missing, ","))
 n = 0
 for _ in pairs(M.LIMITS) do n = n + 1 end
-ok("25 limits with four bounds each", n == 100, n)
+ok("26 limits with four bounds each", n == 104, n)
 
 print(fail == 0 and "all passed" or (fail .. " FAILED"))
 os.exit(fail == 0 and 0 or 1)

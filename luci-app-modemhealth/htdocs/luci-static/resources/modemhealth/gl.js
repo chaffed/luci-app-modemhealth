@@ -453,6 +453,11 @@
 		restart_max_hour: '1', restart_max_day: '3' };
 
 	/* Test connection's answer for a T-Mobile gateway. */
+	function attText(r) {
+		return _('Connected: %s, firmware %s (AT&T gateway). Broadband connection %s; WAN link %s at %s Mbit/s, %s duplex.').format(
+			r.model || '?', r.firmware || '?', r.connection || '?', r.line || '?', r.speed == null ? '?' : r.speed, r.duplex || '?');
+	}
+
 	function gatewayText(r) {
 		var radios = (r.radios || []).map(function(x) {
 			return _('%s %s: RSRP %s dBm, SINR %s dB').format(x.tech === 'nr' ? '5G' : '4G', x.bands || '?',
@@ -462,7 +467,8 @@
 			r.registration || _('registration unknown'), radios.length ? radios.join('; ') + '.' : _('No radio is connected.'));
 	}
 
-	var MODEM_TYPES = [ [ 'auto', _('Detect') ], [ 'surfboard', _('SURFboard S33 / S34 cable modem') ], [ 'tmobile', _('T-Mobile 5G Home Internet gateway') ] ];
+	var MODEM_TYPES = [ [ 'auto', _('Detect') ], [ 'surfboard', _('SURFboard S33 / S34 cable modem') ], [ 'tmobile', _('T-Mobile 5G Home Internet gateway') ],
+		[ 'att', _('AT&T gateway (BGW620, BGW320, BGW210)') ] ];
 	var INTERVALS = [ [ '1', _('1 minute') ], [ '2', _('2 minutes') ], [ '5', _('5 minutes (recommended)') ],
 		[ '10', _('10 minutes') ], [ '15', _('15 minutes') ] ];
 
@@ -514,9 +520,9 @@
 		return [
 			[ _('Modem'), [
 				{ key: 'modem_type', type: 'select', label: _('Modem'), options: MODEM_TYPES,
-					help: _('"Detect" uses a SURFboard at 192.168.100.1, and a T-Mobile 5G gateway at another address (usually 192.168.12.1). T-Mobile gateway support is new and not yet tested on a real gateway.') },
+					help: _('"Detect" uses a SURFboard at 192.168.100.1, and at another address an AT&T gateway (usually 192.168.1.254) or a T-Mobile 5G gateway (usually 192.168.12.1). T-Mobile gateway support is new and not yet tested on a real gateway.') },
 				{ key: 'host', type: 'text', label: _('Modem address'), check: hostOk(true),
-					help: _('SURFboard modems answer at 192.168.100.1 through the router\'s WAN port; T-Mobile 5G gateways at 192.168.12.1 (no password needed).') },
+					help: _('SURFboard modems answer at 192.168.100.1 through the router\'s WAN port; AT&T gateways at 192.168.1.254 and T-Mobile 5G gateways at 192.168.12.1 (no password needed for either).') },
 				{ key: 'username', type: 'text', label: _('User name'), check: textOk(64), help: _('Usually "admin".') },
 				{ key: 'password', type: 'password', label: _('Password'), check: textOk(128),
 					help: st.password_set
@@ -725,10 +731,10 @@
 			var testBtn = E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.createHandlerFn(null, function() {
 				testOut.className = '';
 				testOut.textContent = _('Testing…');
-				return call('test', { host: rows.host.value(), username: rows.username.value(), password: rows.password.value() }, 150).then(function(r) {
+				return call('test', { host: rows.host.value(), username: rows.username.value(), password: rows.password.value(), modem_type: rows.modem_type.value() }, 150).then(function(r) {
 					testOut.className = r.ok ? 'alert-message success' : 'alert-message';
 					testOut.textContent = r.ok
-						? (r.type === 'tmobile' ? gatewayText(r) : _('Connected: %s, firmware %s, %d downstream and %d upstream channels.').format(r.model, r.firmware, r.downstream, r.upstream))
+						? (r.type === 'att' ? attText(r) : r.type === 'tmobile' ? gatewayText(r) : _('Connected: %s, firmware %s, %d downstream and %d upstream channels.').format(r.model, r.firmware, r.downstream, r.upstream))
 						: reasonText(r.reason);
 				}).catch(function(e) {
 					testOut.className = 'alert-message';

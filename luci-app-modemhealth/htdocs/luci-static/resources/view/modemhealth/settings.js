@@ -107,15 +107,16 @@ return view.extend({
 		s.tab('report', _('Report details'));
 
 		o = s.taboption('modem', form.ListValue, 'modem_type', _('Modem'),
-			_('"Detect" uses a SURFboard at 192.168.100.1, and a T-Mobile 5G gateway at another address (usually 192.168.12.1). T-Mobile gateway support is new and not yet tested on a real gateway.'));
+			_('"Detect" uses a SURFboard at 192.168.100.1, and at another address an AT&T gateway (usually 192.168.1.254) or a T-Mobile 5G gateway (usually 192.168.12.1). T-Mobile gateway support is new and not yet tested on a real gateway.'));
 		o.value('auto', _('Detect'));
 		o.value('surfboard', _('SURFboard S33 / S34 cable modem'));
 		o.value('tmobile', _('T-Mobile 5G Home Internet gateway'));
+		o.value('att', _('AT&T gateway (BGW620, BGW320, BGW210)'));
 		o.default = 'auto';
 		o.rmempty = false;
 
 		o = s.taboption('modem', form.Value, 'host', _('Modem address'),
-			_('SURFboard modems answer at 192.168.100.1 through the router\'s WAN port; T-Mobile 5G gateways at 192.168.12.1 (no password needed).'));
+			_('SURFboard modems answer at 192.168.100.1 through the router\'s WAN port; AT&T gateways at 192.168.1.254 and T-Mobile 5G gateways at 192.168.12.1 (no password needed for either).'));
 		o.datatype = 'or(host,hostport)';
 		o.default = '192.168.100.1';
 		o.placeholder = '192.168.100.1';
@@ -148,10 +149,10 @@ return view.extend({
 			};
 			var out = document.getElementById('mh-test-result');
 			out.textContent = _('Testing…');
-			return mh.callTest(get('host') || '192.168.100.1', get('username') || 'admin', get('_password') || '').then(function(r) {
+			return mh.callTest(get('host') || '192.168.100.1', get('username') || 'admin', get('_password') || '', get('modem_type') || '').then(function(r) {
 				out.className = r.ok ? 'alert-message success' : 'alert-message warning';
 				out.textContent = r.ok
-					? (r.type === 'tmobile' ? mh.gatewayText(r) : _('Connected: %s, firmware %s, %d downstream and %d upstream channels.').format(r.model, r.firmware, r.downstream, r.upstream))
+					? (r.type === 'att' ? mh.attText(r) : r.type === 'tmobile' ? mh.gatewayText(r) : _('Connected: %s, firmware %s, %d downstream and %d upstream channels.').format(r.model, r.firmware, r.downstream, r.upstream))
 					: reasonText(r.reason);
 			}).catch(function(e) {
 				out.className = 'alert-message warning';
