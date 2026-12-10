@@ -1,8 +1,9 @@
 # Modem Health
 
 **Modem Health** is an app for OpenWrt and GL.iNet routers that watches your
-cable modem, or your T-Mobile 5G Home Internet gateway. Every few minutes the
-router reads the modem's signal levels, error counts and event log (or the
+cable modem, your AT&T gateway, or your T-Mobile 5G Home Internet gateway.
+Every few minutes the router reads the modem's signal levels, error counts
+and event log (the AT&T gateway's connection and WAN link, or the T-Mobile
 gateway's 4G and 5G signal), and keeps them. It shows whether
 the line is healthy, and builds a **printable report** for your provider's
 support or a technician: when the line dropped, which values were out of
@@ -56,6 +57,8 @@ top are losses of sync, time-outs and modem restarts.</sub>
 |---|---|
 | ARRIS / Vantiva SURFboard **S34** | Works. Developed and tested on one (firmware `AT01.01.010.042324_S3.04.735`). |
 | ARRIS / Vantiva SURFboard **S33** | Should work: it shares the S34's firmware family and login. Not yet tested on a real one. |
+| AT&T gateways: CommScope **BGW620-700** | Works. Tested on one (firmware `5.33.5`) on AT&T Fiber (Lightspeed). See [AT&T gateways](#att-gateways). |
+| AT&T gateways: BGW320, BGW210 | Should work: they share the BGW620's status pages. Not yet tested on a real one. |
 | T-Mobile 5G Home Internet gateways: Arcadyan KVD21, Sagemcom 5688W, TMO-G4AR/G4SE, TMO-G5AR/G5SE | **New, and not yet tested on a real gateway.** Built from what open-source gateway tools publish about these gateways ([#28](https://github.com/chaffed/luci-app-modemhealth/issues/28)). If you have one, please try it, and send [a 5-minute capture](#helping-add-a-t-mobile-gateway). See [T-Mobile 5G gateways](#t-mobile-5g-gateways). |
 | T-Mobile's older Nokia 5G21 ("trash can") | Not supported yet: it speaks another language. The capture tool saves what it needs. |
 | Anything else | Not supported yet. **Test connection** in Settings says so. See [Helping add another modem](#helping-add-another-modem). |
@@ -64,6 +67,42 @@ The modem has to be a plain cable modem with the router behind it (not a
 combined modem-router), and the router has to reach the modem's own web page.
 SURFboards answer at `192.168.100.1` through the router's WAN port without
 any extra setup.
+
+### AT&T gateways
+
+An AT&T gateway is a modem and a router in one. Your router sits behind it,
+on one of its LAN ports, usually in IP Passthrough mode. The gateway still
+answers at `192.168.1.254`. Then, in **Settings**:
+
+1. Set **Modem** to *AT&T gateway* (or leave it on *Detect*), and **Modem
+   address** to `192.168.1.254`.
+2. Press **Test connection**. It should name the gateway, its firmware, and
+   whether its broadband connection and WAN link are up, at what speed.
+   **No password is needed**: Modem Health reads only the status pages the
+   gateway shows without its Device Access Code (`sysinfo.ha` and
+   `broadbandstatistics.ha`).
+3. Save.
+
+What it keeps for an AT&T gateway: whether the broadband connection and the
+WAN link were up at each check; the link's speed and duplex; whether IPv6
+was available; the packet, drop, error and collision counters of the WAN
+port (the change since the previous check); restarts; outages; and an event
+each time the connection or link goes down or comes back, the link speed
+changes, or IPv6 is lost or comes back.
+
+**The gateway reports no signal levels.** On AT&T Fiber the optical
+terminal feeds the gateway's WAN port, and the gateway's own pages show no
+optical or signal levels. So nothing about the signal is judged; what is
+judged is outages, the connection or link going down (more than none a day
+is outside the good range, more than two is a fault: Modem Health's own
+limit, and the report says so), and restarts. The counters are reported,
+not judged.
+
+**Not read:** the gateway's event log and system log need the Device Access
+Code printed on the gateway, so Modem Health does not read them yet
+([#55](https://github.com/chaffed/luci-app-modemhealth/issues/55)). Modem
+Health cannot restart an AT&T gateway, so automatic restarts don't apply to
+it.
 
 ### T-Mobile 5G gateways
 
@@ -224,8 +263,8 @@ could change it. LuCI keeps working either way.
 
 | Setting | Default | What it does |
 |---|---|---|
-| Modem | Detect | SURFboard cable modem, T-Mobile 5G gateway, or Detect (a SURFboard at `192.168.100.1`, a gateway elsewhere). |
-| Modem address | `192.168.100.1` | Where the modem's web page is (`192.168.12.1` for a T-Mobile gateway). |
+| Modem | Detect | SURFboard cable modem, AT&T gateway, T-Mobile 5G gateway, or Detect (a SURFboard at `192.168.100.1`, a gateway elsewhere). |
+| Modem address | `192.168.100.1` | Where the modem's web page is (`192.168.1.254` for an AT&T gateway, `192.168.12.1` for a T-Mobile one). |
 | User name, password | `admin`, none | The modem's own login. |
 | Check the modem on a schedule | on | Turn the checks off without removing the app. |
 | Check every | 5 minutes | 1 to 15 minutes. More than 15 risks losing log entries on a bad line. |
@@ -349,7 +388,9 @@ firmware a drive appears as `/tmp/mountd/disk1_part1`).
   address to find your line). Public IP addresses in the modem's log are not
   stored. For a T-Mobile gateway: the tower and cell IDs, which locate your
   home roughly; nothing from the SIM (IMEI, phone number) and nothing about
-  the devices on your network is ever read.
+  the devices on your network is ever read. For an AT&T gateway: its model,
+  firmware and WAN MAC address; never its access code, its device list or
+  its Wi-Fi settings.
 - **Your report details** are stored in the router's settings and printed on
   the report, which is what they are for.
 
@@ -363,7 +404,8 @@ firmware a drive appears as `/tmp/mountd/disk1_part1`).
 - **Modem Health only reads**, unless you restart the modem from it or
   switch on automatic restarts. It never changes the modem's settings. On a
   T-Mobile gateway it doesn't log in at all, unless you set it up to restart
-  the gateway (see [Restarting the modem](#restarting-the-modem)).
+  the gateway (see [Restarting the modem](#restarting-the-modem)). On an
+  AT&T gateway it never logs in and reads only two status pages.
 - **The router's clock.** After a restart the checks wait until the clock is
   set from the internet, so every reading has the right time.
 - **History survives** reboots and firmware upgrades that keep settings. It
@@ -378,7 +420,8 @@ firmware a drive appears as `/tmp/mountd/disk1_part1`).
 | "Something answered at this address, but it is not a supported modem" or "The modem answered 'not found'" | The modem is not an S33 or S34. See [Helping add another modem](#helping-add-another-modem). |
 | "The modem refused the user name or password" | Log in at `https://192.168.100.1` in a browser to check them. The user name is usually `admin`. |
 | "The modem did not answer at this address" | The router cannot reach the modem's web page. Check that `https://192.168.100.1` opens from a computer behind the router. A VPN or a second WAN on the router can get in the way. |
-| "Modem Health needs your modem's password" | None is saved yet: Settings. (A T-Mobile gateway needs none; set **Modem** to it.) |
+| "Modem Health needs your modem's password" | None is saved yet: Settings. (An AT&T or T-Mobile gateway needs none; set **Modem** to it.) |
+| "Something answered at this address, but not like a supported gateway" with an AT&T gateway | The address is not the gateway's (it is usually `192.168.1.254`). Check that `http://192.168.1.254` opens from a computer behind the router. |
 | "Something answered at this address, but not like a T-Mobile 5G gateway" | The address is not the gateway's (it is usually `192.168.12.1`), or the gateway is a model Modem Health does not read yet. A [capture](#helping-add-a-t-mobile-gateway) helps. |
 | "Waiting for the router's clock to be set" | The router has just started and has no internet time yet. Checks begin when it has. |
 | Checks stored as failed: `timeout`, `unreachable` | The modem did not answer in time. During an outage this is expected; the pings tell whether the internet was gone too. |
@@ -415,6 +458,25 @@ Please look through the files yourself all the same, then open an
 [issue](https://github.com/chaffed/luci-app-modemhealth/issues) with the
 modem's model and attach the zip. (`--raw` saves everything unchanged; never
 share that.)
+
+## Helping add an AT&T gateway
+
+To add another AT&T model, or the event log
+([#55](https://github.com/chaffed/luci-app-modemhealth/issues/55)),
+`tools/capture-att.py` saves the gateway's pages, on any computer behind the
+router:
+
+```sh
+python3 tools/capture-att.py            # the status pages that need no login
+python3 tools/capture-att.py --login    # also the event log and system log (asks for the Device Access Code)
+```
+
+It can only ask for those pages: never the ones that restart or reset the
+gateway, or list your devices or Wi-Fi settings. With `--login` it tries the
+code once and never again after a refusal. Serial numbers, MAC addresses,
+Wi-Fi names and public IP addresses are replaced before anything is saved.
+Look through `att-capture.zip` yourself, then attach it to an
+[issue](https://github.com/chaffed/luci-app-modemhealth/issues).
 
 ## Helping add a T-Mobile gateway
 
